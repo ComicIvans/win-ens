@@ -10,5 +10,5 @@ $PolicyMeta = [PSCustomObject]@{
   Description   = 'Servicio de administración de entrada de texto (TextInputManagementService)'
   Type          = 'Service'
   ServiceName   = 'TextInputManagementService'
-  ExpectedValue = 'Disabled'
+  ExpectedValue = 'Automatic'
 }
