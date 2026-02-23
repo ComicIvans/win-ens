@@ -156,7 +156,9 @@
                                         "Logon_DisableCAD",
                                         "Logon_DontDisplayLastUserName",
                                         "Logon_DontDisplayLockedUserId",
-                                        "Logon_InactivityTimeoutSecs"
+                                        "Logon_InactivityTimeoutSecs",
+                                        "Logon_LegalNoticeCaption",
+                                        "Logon_LegalNoticeText"
                                     ]
                    },
                    {

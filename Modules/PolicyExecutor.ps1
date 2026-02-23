@@ -235,6 +235,11 @@ function Invoke-RegistryPolicy {
             $PolicyMeta.IsValid = -not (Compare-Object -ReferenceObject $currentSet -DifferenceObject $expectedSet)
           }
         }
+        "NotEmpty" {
+          if ($null -ne $PolicyMeta.CurrentValue -and $PolicyMeta.CurrentValue.ToString().Trim() -ne '') {
+            $PolicyMeta.IsValid = $true
+          }
+        }
         Default {
           Exit-WithError "[$GroupName] [$($PolicyInfo.Name)] Método de comparación '$($PolicyMeta.ComparisonMethod)' no soportado."
           return
@@ -507,6 +512,11 @@ function Invoke-SecurityPolicy {
             $PolicyMeta.CurrentValue = $currentSet -join ","
           }
           $PolicyMeta.ExpectedValue = ($expectedSet -join ",")
+        }
+        "NotEmpty" {
+          if ($null -ne $PolicyMeta.CurrentValue -and $PolicyMeta.CurrentValue.ToString().Trim() -ne '') {
+            $PolicyMeta.IsValid = $true
+          }
         }
         Default {
           Exit-WithError "[$GroupName] [$($PolicyInfo.Name)] Método de comparación '$($PolicyMeta.ComparisonMethod)' no soportado."
