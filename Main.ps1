@@ -17,6 +17,7 @@ param(
     [switch]$Quiet
 )
 
+#Requires -Version 5.1
 
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Console]::InputEncoding = [Text.Encoding]::UTF8
