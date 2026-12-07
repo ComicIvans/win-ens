@@ -14,10 +14,18 @@ param(
     [Parameter()]
     [string]$ConfigFile = "config.json",
     [Parameter()]
-    [switch]$Quiet
+    [switch]$Quiet,
+    [Parameter()]
+    [switch]$RepairPermissions
 )
 
 #Requires -Version 5.1
+
+# Exit codes:
+#   0 = execution completed (and, in Test, every policy complies)
+#   1 = error
+#   2 = Test completed, but some policies do not comply
+#   3 = Set/Restore completed with errors (only when StopOnProfileError is disabled)
 
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -27,16 +35,24 @@ $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Pri
 if (!$currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "Se requieren privilegios de administrador. Elevando..."
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-    
+
     # Pass through all received parameters
     if ($Action) { $arguments += " -Action `"$Action`"" }
     if ($ProfileName) { $arguments += " -ProfileName `"$ProfileName`"" }
     if ($BackupName) { $arguments += " -BackupName `"$BackupName`"" }
     if ($ConfigFile -and $ConfigFile -ne "config.json") { $arguments += " -ConfigFile `"$ConfigFile`"" }
     if ($Quiet) { $arguments += " -Quiet" }
-    
-    Start-Process PowerShell.exe -Verb RunAs -ArgumentList $arguments
-    exit
+    if ($RepairPermissions) { $arguments += " -RepairPermissions" }
+
+    # Wait for the elevated process so that its exit code can be returned to the caller
+    try {
+        $elevated = Start-Process PowerShell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru -ErrorAction Stop
+        exit $elevated.ExitCode
+    }
+    catch {
+        Write-Host "No se ha podido elevar la ejecución: $_" -ForegroundColor Red
+        exit 1
+    }
 }
 
 # Set window size
@@ -52,6 +68,16 @@ $Host.UI.RawUI.BackgroundColor = "Black"
 $Host.UI.RawUI.ForegroundColor = "White"
 $Host.UI.RawUI.WindowTitle = "Script para la adecuación al ENS - PowerShell"
 Clear-Host
+
+# Check that non-administrators cannot modify the tool before loading any of its code or data
+. "$PSScriptRoot\Modules\InstallSecurity.ps1"
+if (-not (Assert-InstallLocationSecurity -Root $PSScriptRoot -Repair:$RepairPermissions -NonInteractive:([bool]$Action))) {
+    if (-not $Quiet) {
+        Write-Host "`nPresiona Enter para salir..."
+        Read-Host | Out-Null
+    }
+    exit 1
+}
 
 # Import utility functions
 Import-Module "$PSScriptRoot\Modules\Utils.ps1"
@@ -159,17 +185,94 @@ function Exit-WithError {
             Remove-Item -Path $Global:BackupFolderPath -ErrorAction SilentlyContinue
         }
     }
-    Exit-WithPause $Code
+    # Negative codes are internal markers: the process always exits with 1 on error
+    Exit-WithPause $(if ($Code -lt 1) { 1 } else { $Code })
 }
 
-# Function to display a success message and exit
-function Exit-WithSuccess {
+# Function to count the policies that were evaluated and do not comply
+function Get-NonCompliantPolicyCount {
+    $count = 0
+    foreach ($groupName in $Global:PolicyMetaStore.Keys) {
+        $groupMeta = $Global:GroupMetaStore[$groupName]
+        if (-not $groupMeta -or -not $groupMeta.ShouldExecute -or -not $groupMeta.Initialized) { continue }
+        foreach ($policyMeta in $Global:PolicyMetaStore[$groupName].Values) {
+            if ($policyMeta.Initialized -and -not $policyMeta.IsValid) { $count++ }
+        }
+    }
+    return $count
+}
+
+# Function to show the final result of a profile execution and exit with the matching exit code
+function Complete-Execution {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$SuccessMessage
+        [string]$ProfileName
     )
-    Show-Success $SuccessMessage
+
+    Write-Host ""
+    if (-not $Global:Info.Profile -or $Global:Info.Profile.Status -ne 'Completed') {
+        Exit-WithError "[$ProfileName] El perfil no se ha ejecutado por completo." -Code -2
+    }
+
+    $actionName = switch ($Global:Info.Action) {
+        "Set" { "Adecuación" }
+        "Restore" { "Restauración" }
+        default { "Comprobación" }
+    }
+
+    if ($Global:Info.Error) {
+        Show-Warning "[$ProfileName] $actionName terminada con errores. Revisa el registro de la ejecución."
+        Exit-WithPause 3
+    }
+
+    if ($Global:Info.Action -eq "Test") {
+        $nonCompliant = Get-NonCompliantPolicyCount
+        if ($nonCompliant -gt 0) {
+            Show-Warning "[$ProfileName] Comprobación completada: $nonCompliant política(s) no cumplen con el perfil."
+            Exit-WithPause 2
+        }
+    }
+
+    Show-Success "[$ProfileName] $actionName completada."
     Exit-WithPause 0
+}
+
+# Function to ask the user for a number between 1 and $Count. Returns the zero-based index, or $null if cancelled
+function Read-MenuIndex {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Prompt,
+        [Parameter(Mandatory = $true)]
+        [int]$Count
+    )
+
+    while ($true) {
+        $selection = Read-Host -Prompt "$Prompt (1-$Count, Enter para cancelar)"
+        if ([string]::IsNullOrWhiteSpace($selection)) {
+            return $null
+        }
+        $number = 0
+        if ([int]::TryParse($selection.Trim(), [ref]$number) -and $number -ge 1 -and $number -le $Count) {
+            return $number - 1
+        }
+        Write-Host "Selección no válida. Introduce un número entre 1 y $Count." -ForegroundColor Yellow
+    }
+}
+
+# Function to ask for confirmation before modifying the system. Non-interactive executions (-Action) do not ask
+function Confirm-Execution {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if ($Action) {
+        return $true
+    }
+    Write-Host ""
+    Write-Host $Message -ForegroundColor Yellow
+    $answer = Read-Host -Prompt "¿Continuar? (S/N)"
+    return ($answer -match '^\s*[sSyY]')
 }
 
 # Check for profiles' directory
@@ -227,6 +330,7 @@ catch {
 try {
     $tempFolder = Join-Path $PSScriptRoot ".\Temp"
     if (-not (Test-Path $tempFolder)) { New-Item -Path $tempFolder -ItemType Directory | Out-Null }
+    $Global:TempFolder = [System.IO.Path]::GetFullPath($tempFolder)
 }
 catch {
     Exit-WithError -Message "No se ha podido crear el directorio temporal: $tempFolder. $_"
@@ -275,15 +379,18 @@ function Select-ExecuteProfile {
             Write-Host ("{0}) {1}" -f ($i + 1), $profileFolders[$i].Name) -ForegroundColor DarkCyan
         }
         Write-Host ""
-        $sel = Read-Host -Prompt "Selecciona el perfil a aplicar (número)"
-        [int]$selIndex = $sel - 1
-
-        if ($selIndex -lt 0 -or $selIndex -ge $profileFolders.Count) {
-            Exit-WithError "Perfil seleccionado no válido."
+        $selIndex = Read-MenuIndex -Prompt "Selecciona el perfil" -Count $profileFolders.Count
+        if ($null -eq $selIndex) {
+            return
         }
 
         $selectedProfile = $profileFolders[$selIndex]
         $profileName = $selectedProfile.Name
+    }
+
+    if ($Global:Info.Action -eq "Set" -and -not (Confirm-Execution "Se va a aplicar el perfil '$profileName' a este equipo. Antes de modificar la configuración se creará una copia de seguridad.")) {
+        Write-Host "Operación cancelada."
+        return
     }
 
     if ($Global:Info.Action -eq "Test" -and $Global:Config.SaveResultsAsCSV) {
@@ -306,11 +413,7 @@ function Select-ExecuteProfile {
 
     Invoke-Profile -ProfileName $profileName
 
-    Write-Host ""
-    switch ($Global:Info.Action) {
-        "Set" { Exit-WithSuccess "[$profileName] Adecuación completada." }
-        "Test" { Exit-WithSuccess "[$profileName] Comprobación completada." }
-    }
+    Complete-Execution -ProfileName $profileName
 }
 
 # Function to restore a backup
@@ -337,13 +440,11 @@ function Restore-Backup {
             Write-Host ("{0}) {1}" -f ($i + 1), $backupFolders[$i].Name) -ForegroundColor DarkCyan
         }
         Write-Host ""
-        $sel = Read-Host -Prompt "Selecciona la copia a restaurar (número)"
-        [int]$selIndex = $sel - 1
-    
-        if ($selIndex -lt 0 -or $selIndex -ge $backupFolders.Count) {
-            Exit-WithError "Copia a restaurar no válida."
+        $selIndex = Read-MenuIndex -Prompt "Selecciona la copia a restaurar" -Count $backupFolders.Count
+        if ($null -eq $selIndex) {
+            return
         }
-    
+
         $selectedBackup = $backupFolders[$selIndex]
     }
 
@@ -354,13 +455,17 @@ function Restore-Backup {
         Exit-WithError "Nombre de carpeta de copia de seguridad no soportado: '$($selectedBackup.Name)'"
     }
 
+    if (-not (Confirm-Execution "Se va a restaurar en este equipo la copia '$($selectedBackup.Name)' (perfil '$profileName').")) {
+        Write-Host "Operación cancelada."
+        return
+    }
+
     $Global:BackupFolderPath = $selectedBackup.FullName
     Show-Info -Message "Restaurando copia de seguridad: $($Global:BackupFolderPath)" -NoConsole
 
     Invoke-Profile -ProfileName $profileName
 
-    Write-Host ""
-    Exit-WithSuccess "[$profileName] Restauración completada."
+    Complete-Execution -ProfileName $profileName
 }
 
 # If action is already set, skip the action menu
@@ -372,11 +477,12 @@ if ($Action) {
         "Set" { Select-ExecuteProfile }
         "Restore" { Restore-Backup }
     }
+    # The functions above only return if the selection was cancelled
+    Exit-WithPause 1
 }
 
 # Main loop to show the action menu and execute actions
 do {
-    $invalid = $false
     $choice = Show-ActionMenu
     switch ($choice) {
         "1" {
@@ -407,7 +513,7 @@ do {
         "6" { Exit-WithPause }
         default {
             Write-Host "Acción no válida. Intenta de nuevo."
-            $invalid = $true
         }
     }
-} while ($Global:Info.Action -eq "Config" -or $invalid)
+    # Every completed action exits the script, so reaching this point means it was cancelled or it was a configuration action
+} while ($true)

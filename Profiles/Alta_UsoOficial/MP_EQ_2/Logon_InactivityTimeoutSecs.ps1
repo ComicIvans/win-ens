@@ -14,4 +14,6 @@ $PolicyMeta = [PSCustomObject]@{
   ExpectedValue    = 600
   ValueKind        = 'DWord'
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: 0 desactiva el bloqueo por inactividad
+  MinimumValue     = 1
 }

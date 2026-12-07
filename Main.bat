@@ -1,2 +1,4 @@
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -Verb RunAs -WorkingDirectory '%~dp0' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"%~dp0Main.ps1\"'"
+rem Lanza Main.ps1 reenviando los parametros recibidos. Main.ps1 solicita la elevacion si es necesaria.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Main.ps1" %*
+exit /b %ERRORLEVEL%

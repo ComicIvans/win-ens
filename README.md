@@ -21,6 +21,7 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 - **Main.ps1**: Script principal (entry point).
 
   - Comprueba privilegios de administrador y eleva si es necesario.
+  - Comprueba los permisos de la carpeta de la herramienta antes de cargar ningún otro script (ver [Ubicación y permisos](#ubicación-y-permisos)).
   - Inicializa configuración, directorios de logs y backups.
   - Soporta ejecución no interactiva por parámetros (CLI) y reenvía los parámetros al elevar privilegios.
   - Muestra el menú de acciones y, si procede, gestiona la selección del perfil.
@@ -28,6 +29,7 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 
 - **Modules/**: Carpeta que agrupa el resto de la lógica del proyecto:
 
+  - **InstallSecurity.ps1**: Comprobación y reparación de los permisos de la carpeta de la herramienta.
   - **Config.ps1**: Gestión del archivo de configuración (`config.json` por defecto), detección y sincronización con la estructura real.
   - **PrintsAndLogs.ps1**: Funciones de impresión y registro con formato homogéneo y colores (`Show-Info`, `Show-Error`, `Show-Success`, etc.).
   - **Utils.ps1**: Funciones de utilidad, conversión y validación recursiva de objetos, guardado de archivos en disco (backups, info), etc.
@@ -48,14 +50,17 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 
 - **Backups/**: Directorio donde se almacenan copias de seguridad del sistema antes de aplicar cambios, organizadas por máquina y perfil.
 
+- **Temp/**: Directorio para los archivos temporales (por ejemplo, las plantillas que se pasan a `secedit`). Cada operación usa un nombre aleatorio y borra sus archivos al terminar.
+
 ---
 
 ## Funcionamiento Paso a Paso
 
 1. **Inicio (Main.ps1)**
 
-   - Importa el resto de archivos.
    - Comprueba privilegios de administrador y eleva si es necesario.
+   - Comprueba que la carpeta de la herramienta solo pueda modificarla un administrador. Si no es así, detiene la ejecución u ofrece reparar los permisos.
+   - Importa el resto de archivos.
    - Crea `$Global:Info`.
    - Inicializa la configuración y los directorios de logs/backups, comparando configuración con la estructura real de archivos y mostrando discrepancias.
    - Si se proporciona `-Action`, se omite el menú y se ejecuta directamente la acción indicada; en caso contrario, se muestra el menú y se gestiona la selección del usuario.
@@ -87,8 +92,8 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 
 ## Cómo Empezar a Usarlo
 
-1. **Descarga o clona** este repositorio.
-2. **Ejecuta** `Main.ps1` con PowerShell **como Administrador** (o deja que el script fuerce la elevación).
+1. **Descarga o clona** este repositorio en una carpeta que solo puedan modificar los administradores, por ejemplo `%ProgramFiles%\win-ens` (ver [Ubicación y permisos](#ubicación-y-permisos)).
+2. **Ejecuta** `Main.ps1` (o `Main.bat`) con PowerShell **como Administrador** (o deja que el script fuerce la elevación).
 3. Selecciona la acción y el perfil a aplicar, o usa parámetros para ejecución no interactiva.
 4. Consulta las carpetas `Logs` y `Backups` para ver resultados y copias.
 5. Revisa la salida en pantalla para seguir la ejecución.
@@ -104,6 +109,41 @@ Parámetros disponibles en `Main.ps1`:
 - `-BackupName`: nombre exacto de la carpeta en `Backups/<MachineId>/`.
 - `-ConfigFile`: ruta alternativa a `config.json`.
 - `-Quiet`: evita la pausa final.
+- `-RepairPermissions`: si los permisos de la carpeta de la herramienta no son seguros, los repara sin preguntar (ver [Ubicación y permisos](#ubicación-y-permisos)).
+
+`Main.bat` reenvía a `Main.ps1` todos los parámetros que recibe, por ejemplo:
+
+```bat
+Main.bat -Action Test -ProfileName Media_Estandar -Quiet
+```
+
+En ejecución no interactiva no se pide confirmación antes de aplicar o restaurar un perfil.
+
+### Códigos de salida
+
+| Código | Significado |
+| ------ | ----------- |
+| `0` | La ejecución ha terminado correctamente. En `Test`, además, todas las políticas cumplen el perfil. |
+| `1` | Error (también si se cancela la selección o los permisos de la carpeta no son seguros). |
+| `2` | `Test` ha terminado, pero hay políticas que no cumplen el perfil. |
+| `3` | `Set` o `Restore` ha terminado con errores (solo cuando `StopOnProfileError` está desactivado). |
+
+---
+
+## Ubicación y permisos
+
+La herramienta se ejecuta como administrador y carga sus propios scripts, perfiles y copias de respaldo. Si un usuario sin privilegios pudiera modificar cualquiera de esos archivos, podría ejecutar código como administrador la siguiente vez que se usara la herramienta.
+
+Por eso, al arrancar y antes de cargar ningún otro script, `Main.ps1` comprueba que:
+
+- El propietario de la carpeta de la herramienta y de todo su contenido sea `SYSTEM`, `Administradores`, `TrustedInstaller` o el usuario que la ejecuta.
+- Ninguna otra cuenta o grupo (por ejemplo, `Usuarios` o `Usuarios autenticados`) tenga permisos de escritura, modificación o cambio de permisos.
+- No haya enlaces simbólicos ni puntos de unión dentro de la carpeta.
+- Ninguna carpeta superior permita a otras cuentas borrar, renombrar o cambiar los permisos de la carpeta de la herramienta. Este caso solo genera un aviso.
+
+Si la comprobación falla, en modo interactivo se ofrece reparar los permisos; en modo no interactivo la ejecución se detiene, salvo que se indique `-RepairPermissions`. La reparación asigna la propiedad al usuario que ejecuta la herramienta (para que `git` sin elevar no rechace el repositorio), concede control total a `SYSTEM`, `Administradores` y el usuario actual, deja a `Usuarios` solo con lectura y hace que todo el contenido herede esos permisos.
+
+Instalar la herramienta en `%ProgramFiles%` evita la mayoría de problemas, porque esa carpeta ya tiene permisos adecuados. En carpetas como el escritorio, `Descargas` o una unidad compartida, lo normal es que la comprobación pida reparar los permisos.
 
 ---
 
@@ -121,5 +161,6 @@ El manifest se sincroniza automáticamente: conserva el orden existente, añade 
 3. Añadir script `.ps1` de la política dentro del grupo:
    - Si es un tipo soportado por `PolicyExecutor.ps1`, definir solo el objeto `$PolicyMeta`.
    - Si es un tipo nuevo, usar tipo `Custom` en `$PolicyMeta` e implementar funciones `Initialize-Policy`, `Test-Policy`, `Backup-Policy`, `Set-Policy`, `Restore-Policy` y `Assert-Policy`.
+   - En los métodos de comparación `LessOrEqual` y `GreaterOrEqual` se pueden indicar las cotas opcionales `MinimumValue` y `MaximumValue`. Úsalas cuando un valor extremo desactive el control: por ejemplo, en `AccountLockoutThreshold` (`LessOrEqual 5`), el valor `0` significa "no bloquear nunca", así que se define `MinimumValue = 1`.
 4. Asegurar que el nombre del archivo coincide con `$PolicyMeta.Name`.
 5. Añadir la política al manifest `profile.manifest.json` para definir su orden.

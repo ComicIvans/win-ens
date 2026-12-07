@@ -13,4 +13,6 @@ $PolicyMeta = [PSCustomObject]@{
   Property         = 'MaximumPasswordAge'
   ExpectedValue    = 60
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: 0 o -1 hacen que la contraseña no caduque nunca
+  MinimumValue     = 1
 }

@@ -14,4 +14,6 @@ $PolicyMeta = [PSCustomObject]@{
   ExpectedValue    = 30
   ValueKind        = 'DWord'
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: los valores menores que 1 no garantizan la renovación periódica de la contraseña
+  MinimumValue     = 1
 }

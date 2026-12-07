@@ -13,4 +13,6 @@ $PolicyMeta = [PSCustomObject]@{
   Property         = 'LockoutBadCount'
   ExpectedValue    = 5
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: 0 desactiva el bloqueo de cuentas
+  MinimumValue     = 1
 }

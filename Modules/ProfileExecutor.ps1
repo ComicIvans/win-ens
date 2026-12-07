@@ -16,6 +16,9 @@ function Invoke-Profile {
     [string]$ProfileName
   )
 
+  # Discard any security policy export cached by a previous run
+  $Global:SecpolLines = $null
+
   # Load the profile's info object
   $profilePath = Join-Path $PSScriptRoot "..\Profiles\$ProfileName"
   if (-Not (Test-Path $profilePath)) {

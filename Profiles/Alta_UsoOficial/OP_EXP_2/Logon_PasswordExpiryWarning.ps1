@@ -15,4 +15,6 @@ $PolicyMeta = [PSCustomObject]@{
   ExpectedValue    = 10
   ValueKind        = 'DWord'
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: 0 desactiva el aviso de caducidad de la contraseña
+  MinimumValue     = 1
 }

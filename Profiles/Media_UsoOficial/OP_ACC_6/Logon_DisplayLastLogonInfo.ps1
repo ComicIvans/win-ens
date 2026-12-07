@@ -16,5 +16,5 @@ $PolicyMeta = [PSCustomObject]@{
   ExpectedValue    = 1
   ValueKind        = 'DWord'
   ComparisonMethod = 'AllowedValues'
-  AllowedValues    = @(0, 1)
+  AllowedValues    = @(1)
 }

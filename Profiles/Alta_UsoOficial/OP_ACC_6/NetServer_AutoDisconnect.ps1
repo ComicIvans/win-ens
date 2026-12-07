@@ -15,4 +15,6 @@ $PolicyMeta = [PSCustomObject]@{
   ExpectedValue    = 15
   ValueKind        = 'DWord'
   ComparisonMethod = 'LessOrEqual'
+  # Cota inferior: -1 (0xFFFFFFFF) desactiva la desconexión por inactividad
+  MinimumValue     = 0
 }
