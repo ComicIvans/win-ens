@@ -23,7 +23,8 @@ function Initialize-Configuration {
   if (Test-Path $configFilePath) {
     Show-Info "Cargando archivo de configuración..." -NoConsole
     try {
-      $loadedFile = Get-Content -Path $configFilePath -Raw | ConvertFrom-Json
+      # UTF-8 is read explicitly, so that texts with accents saved without BOM are also read correctly in Windows PowerShell 5.1
+      $loadedFile = Get-Content -Path $configFilePath -Raw -Encoding UTF8 | ConvertFrom-Json
       $loadedFile = ConvertTo-HashtableRecursive -Object $loadedFile -Ordered
       $Global:Config = Get-LocalConfig
       # Change all keys in the global config to match the loaded file
@@ -111,10 +112,13 @@ function Get-LocalConfig {
     EnforceMinimumPolicyValues       = $false
     TestOnlyEnabled                  = $false
     SaveResultsAsCSV                 = $false
+    SaveEvidenceReport               = $true
     StopOnProfileError               = $true
     MaxValidationIterations          = 5
     RemoveUnknownPrivilegeSetEntries = $false
     CreateRestorePoint               = $true
+    LegalNoticeCaption               = ''
+    LegalNoticeText                  = ''
     ScriptsEnabled                   = [ordered]@{}
   }
 
@@ -191,10 +195,13 @@ function Show-Config {
     EnforceMinimumPolicyValues       = 'Si está activado, se fuerza el valor mínimo requerido por cada política, sobrescribiendo valores más seguros'
     TestOnlyEnabled                  = 'Si está activado, las políticas desactivadas en la configuración tampoco se comprobarán con la acción "Test"'
     SaveResultsAsCSV                 = 'Si está activado, los resultados de comprobar un perfil se guardarán en un archivo CSV dentro del directorio "Logs"'
+    SaveEvidenceReport               = 'Si está activado, al comprobar un perfil se guarda en el directorio "Logs" un informe de evidencias (JSON con la guía, el equipo, el operador, la fecha y el resultado de cada política con su medida del ENS) y su hash SHA-256'
     StopOnProfileError               = 'Si está activado, la ejecución se detendrá ante cualquier error ocurrido durante la ejecución de un perfil, grupo o política.'
     MaxValidationIterations          = 'Número de iteraciones máximas a realizar para validar la aplicación o restauración de todas las políticas de un perfil.'
     RemoveUnknownPrivilegeSetEntries = 'Si está activado, se eliminarán las entradas desconocidas en las políticas de seguridad con método de comparación PrivilegeSet.'
     CreateRestorePoint               = 'Si está activado, se crea un punto de restauración del sistema antes de aplicar un perfil (si la protección del sistema está activada en el equipo).'
+    LegalNoticeCaption               = 'Título del aviso legal que se muestra antes de iniciar sesión. Si está vacío, se mantiene el título existente o, si no hay ninguno, se escribe uno genérico.'
+    LegalNoticeText                  = 'Texto del aviso legal que se muestra antes de iniciar sesión. Debe identificar a la organización y remitir a su política de uso y a su información sobre protección de datos. Si está vacío, se mantiene el texto existente o, si no hay ninguno, se escribe uno genérico.'
   }
 
   # Print all general config keys except ScriptsEnabled

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_KeyIso'
   Description   = 'Aislamiento de claves CNG (KeyIso)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.10'
   ServiceName   = 'KeyIso'
   ExpectedValue = 'Automatic'
 }

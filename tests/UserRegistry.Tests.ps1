@@ -159,6 +159,22 @@ Describe 'Invoke-UserRegistryPolicy' {
     $Script:Errors | Should -BeNullOrEmpty
   }
 
+  It 'plans the restore only when a profile differs from the backup, without changing anything' {
+    $backup = [ordered]@{}
+    & $invoke 'Initialize' $backup
+    & $invoke 'Backup' $backup
+    $loaded = ConvertTo-HashtableRecursive ($backup | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
+    $Global:Info.Action = 'Restore'
+    & $invoke 'Initialize' $loaded
+    & $invoke 'RestorePending' $loaded
+    $meta.RestorePending | Should -BeFalse
+    $Script:Hives['S-1-5-21-1-2-3-1001']['ScreenSaverIsSecure'] = '1'
+    & $invoke 'Initialize' $loaded
+    & $invoke 'RestorePending' $loaded
+    $meta.RestorePending | Should -BeTrue
+    $Script:Writes | Should -BeNullOrEmpty
+  }
+
   It 'only changes profiles saved in the backup' {
     $backup = @{ $meta.Name = [PSCustomObject]@{ Format = 'PerUser'; Profiles = [PSCustomObject]@{ 'S-1-5-21-1-2-3-1001' = $null } } }
     & $invoke 'Initialize' $backup

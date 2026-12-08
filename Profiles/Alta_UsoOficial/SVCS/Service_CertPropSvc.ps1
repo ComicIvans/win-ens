@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_CertPropSvc'
   Description   = 'Propagación de certificados (CertPropSvc)'
   Type          = 'Service'
+  EnsMeasure    = 'op.acc.6'
   ServiceName   = 'CertPropSvc'
   ExpectedValue = 'Automatic'
 }

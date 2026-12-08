@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'UserRights_CreateToken'
   Description      = 'Crear un objeto símbolo (token)'
   Type             = 'Security'
+  EnsMeasure       = 'op.acc.4'
   Area             = 'Privilege Rights'
   Property         = 'SeCreateTokenPrivilege'
   ExpectedValue    = @()

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_ShellHWDetection'
   Description   = 'Detección de hardware shell (ShellHWDetection)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'ShellHWDetection'
   ExpectedValue = 'Disabled'
 }

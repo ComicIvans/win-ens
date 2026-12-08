@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_WdiSystemHost'
   Description   = 'Host de sistema de diagnóstico (WdiSystemHost)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'WdiSystemHost'
   ExpectedValue = 'Disabled'
 }

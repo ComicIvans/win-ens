@@ -108,6 +108,10 @@ Import-Module "$PSScriptRoot\Modules\Config.ps1"
 Import-Module "$PSScriptRoot\Modules\ProfileExecutor.ps1"
 # Import templates
 Import-Module "$PSScriptRoot\Modules\Templates.ps1"
+# Import the checks of the version of Windows and the management of the computer
+Import-Module "$PSScriptRoot\Modules\SystemInfo.ps1"
+# Import the evidence report of a profile check
+Import-Module "$PSScriptRoot\Modules\Evidence.ps1"
 
 # Global object with general execution information
 $Global:Info = [PSCustomObject]@{
@@ -122,6 +126,7 @@ $Global:Info = [PSCustomObject]@{
     ManualActions  = @()    # Policies that the tool did not (or could not) adjust and need a manual action
     PlannedChanges = 0      # Number of policies to change (Set) or to restore (Restore) in this execution
     AppliedChanges = 0      # Number of policies whose original value was actually restored (Restore)
+    System         = $null  # Version and support of Windows and management of the computer (Test and Set)
 }
 
 # Function to display message, pause and exit
@@ -261,6 +266,18 @@ function Complete-Execution {
     Show-ManualActions
     $manualCount = @($Global:Info.ManualActions | Where-Object { $_ }).Count
 
+    if ($Global:Info.Action -eq "Test" -and $Global:Config.SaveEvidenceReport) {
+        try {
+            $evidencePath = Join-Path $logsFolder "$($Global:Info.Timestamp)_$($ProfileName)_evidencias.json"
+            $report = New-EvidenceReport -ProfileName $ProfileName -ProfilePath (Join-Path (Join-Path $PSScriptRoot "Profiles") $ProfileName)
+            Save-EvidenceReport -Report $report -Path $evidencePath | Out-Null
+            Show-Info "Informe de evidencias guardado en: $evidencePath (hash SHA-256 en $evidencePath.sha256)."
+        }
+        catch {
+            Show-Warning "No se ha podido guardar el informe de evidencias: $_"
+        }
+    }
+
     # Some settings (user rights, services, security options...) only take effect after a restart. A restore only
     # needs it when some value was actually restored
     $changed = switch ($Global:Info.Action) {
@@ -291,6 +308,11 @@ function Complete-Execution {
                 Show-Warning "[$ProfileName] Comprobación completada: $nonCompliant política(s) no cumplen con el perfil."
                 Exit-WithPause 2
             }
+            # For example, a version of Windows that no longer receives security updates
+            if ($manualCount -gt 0) {
+                Show-Warning "[$ProfileName] Comprobación completada: quedan $manualCount acción(es) manual(es) pendiente(s)."
+                Exit-WithPause 2
+            }
         }
         "Restore" {
             if ($manualCount -gt 0) {
@@ -300,7 +322,8 @@ function Complete-Execution {
         }
         "Set" {
             if ($isWhatIf -and ($Global:Info.PlannedChanges -gt 0 -or $manualCount -gt 0)) {
-                Show-Warning "[$ProfileName] Simulación completada: se ajustarían $($Global:Info.PlannedChanges) política(s). No se ha modificado nada."
+                $manualText = if ($manualCount -gt 0) { " y quedan $manualCount acción(es) manual(es) pendiente(s)" } else { "" }
+                Show-Warning "[$ProfileName] Simulación completada: se ajustarían $($Global:Info.PlannedChanges) política(s)$manualText. No se ha modificado nada."
                 Exit-WithPause 2
             }
             if ($manualCount -gt 0) {
@@ -482,7 +505,7 @@ function Select-ExecuteProfile {
             $Global:ResultsFile = [System.IO.File]::Open($resultsFilePath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
             $Global:ResultsWriter = [System.IO.StreamWriter]::new($Global:ResultsFile, [System.Text.Encoding]::UTF8)
             $Global:ResultsWriter.AutoFlush = $true
-            $Global:ResultsWriter.WriteLine("Grupo,Política,Descripción,Esperado,Actual,Correcto")
+            $Global:ResultsWriter.WriteLine("Grupo,Política,Medida ENS,Descripción,Esperado,Actual,Correcto")
         }
         catch {
             Exit-WithError -Message "No se ha podido crear el archivo de resultados: $resultsFilePath. $_"
@@ -492,6 +515,9 @@ function Select-ExecuteProfile {
         # The folder is created only when there is something to back up. A simulation does not create anything
         $Global:BackupFolderPath = if ($Global:Info.WhatIf) { $null } else { Join-Path $backupsFolder "$($Global:Info.Timestamp)`_$profileName" }
     }
+
+    # The version of Windows and the management of the computer are checked before testing or applying a profile
+    $Global:Info.System = Invoke-SystemChecks
 
     Invoke-Profile -ProfileName $profileName
 

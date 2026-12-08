@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Devices_AllowFormatAndEject'
   Description      = 'Dispositivos: permitir formatear y expulsar medios extraíbles'
   Type             = 'Registry'
+  EnsMeasure       = 'op.acc.2'
   Path             = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
   Property         = 'AllocateDASD'
   ExpectedValue    = 0

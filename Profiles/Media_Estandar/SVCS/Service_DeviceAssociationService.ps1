@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_DeviceAssociationService'
   Description   = 'Servicio de asociación de dispositivos (DeviceAssociationService)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'DeviceAssociationService'
   ExpectedValue = 'Manual'
 }

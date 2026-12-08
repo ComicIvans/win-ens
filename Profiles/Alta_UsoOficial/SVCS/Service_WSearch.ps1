@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_WSearch'
   Description   = 'Windows Search (WSearch)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'WSearch'
   ExpectedValue = 'Disabled'
 }

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Logon_InactivityTimeoutSecs'
   Description      = 'Inicio de sesión interactivo: límite de inactividad del equipo'
   Type             = 'Registry'
+  EnsMeasure       = 'mp.eq.2'
   Path             = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
   Property         = 'InactivityTimeoutSecs'
   ExpectedValue    = 600

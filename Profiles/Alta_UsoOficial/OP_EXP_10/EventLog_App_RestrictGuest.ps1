@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'EventLog_App_RestrictGuest'
   Description      = 'Aplicación: Evitar que el grupo de invitados locales tenga acceso al registro'
   Type             = 'Registry'
+  EnsMeasure       = 'op.exp.8'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application'
   Property         = 'RestrictGuestAccess'
   ExpectedValue    = 1

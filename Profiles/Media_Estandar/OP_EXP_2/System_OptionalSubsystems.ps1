@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'System_OptionalSubsystems'
   Description      = 'Configuración del sistema: subsistemas opcionales'
   Type             = 'Registry'
+  EnsMeasure       = 'op.exp.2'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\SubSystems'
   Property         = 'Optional'
   ExpectedValue    = @()

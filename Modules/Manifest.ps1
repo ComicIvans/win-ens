@@ -14,8 +14,9 @@
 #
 # Returns:
 #   [PSCustomObject] @{
-#     Name   = <ProfileName>
-#     Groups = @(
+#     Name     = <ProfileName>
+#     Baseline = @{ Guide; Category; Information } (kept as it is in the manifest: the guide the profile follows)
+#     Groups   = @(
 #       @{ Name = <GroupName>; Policies = @(<PolicyBaseName>...) }, ...
 #     )
 #   }
@@ -43,7 +44,7 @@ function Get-ProfileManifest {
   $manifest = $null
   if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
     try {
-      $raw = Get-Content -LiteralPath $manifestPath -Raw
+      $raw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
       $manifest = $raw | ConvertFrom-Json
     }
     catch {
@@ -106,15 +107,22 @@ function Get-ProfileManifest {
   }
 
   # Create final manifest object (order-only)
-  $updatedManifest = [PSCustomObject]@{
-    Name   = $manifestName
-    Groups = $finalGroups
-  }
+  $updatedManifest = [ordered]@{ Name = $manifestName }
+  # The guide the profile follows is kept as it is
+  if ($manifest -and $manifest.Baseline) { $updatedManifest.Baseline = $manifest.Baseline }
+  $updatedManifest.Groups = $finalGroups
+  $updatedManifest = [PSCustomObject]$updatedManifest
 
-  # Persist manifest (always write to keep it synced deterministically)
+  # Persist the manifest when its content changed, as UTF-8 with BOM (Windows PowerShell 5.1 needs it to read the
+  # accents of the Baseline). Each version of PowerShell formats the JSON differently, so the content is compared
   try {
-    $json = $updatedManifest | ConvertTo-Json -Depth 10
-    $json | Out-File -LiteralPath $manifestPath -Encoding UTF8
+    $previous = if ($manifest) { [PSCustomObject]@{ Name = $manifest.Name; Baseline = $manifest.Baseline; Groups = @($manifest.Groups | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Policies = @($_.Policies) } }) } } else { $null }
+    $current = [PSCustomObject]@{ Name = $updatedManifest.Name; Baseline = $(if ($updatedManifest.PSObject.Properties['Baseline']) { $updatedManifest.Baseline } else { $null }); Groups = @($finalGroups) }
+    $changed = $null -eq $previous -or (($previous | ConvertTo-Json -Depth 10 -Compress) -ne ($current | ConvertTo-Json -Depth 10 -Compress))
+    if ($changed) {
+      $json = $updatedManifest | ConvertTo-Json -Depth 10
+      [System.IO.File]::WriteAllText($manifestPath, $json, [System.Text.UTF8Encoding]::new($true))
+    }
   }
   catch {
     Exit-WithError -Message "No se ha podido guardar el archivo de manifest de '$ProfileName'. $_"

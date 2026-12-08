@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'UserRights_ManageAuditSecurityLog'
   Description      = 'Administrar registro de seguridad y auditoría'
   Type             = 'Security'
+  EnsMeasure       = 'op.exp.8'
   Area             = 'Privilege Rights'
   Property         = 'SeSecurityPrivilege'
   ExpectedValue    = @('*S-1-5-32-544')

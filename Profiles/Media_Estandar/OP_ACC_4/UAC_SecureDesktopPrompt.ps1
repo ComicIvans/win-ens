@@ -10,6 +10,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'UAC_SecureDesktopPrompt'
   Description      = 'Control de cuentas de usuario: cambiar al escritorio seguro cuando se pida confirmación de elevación'
   Type             = 'Registry'
+  EnsMeasure       = 'op.acc.4'
   Path             = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
   Property         = 'PromptOnSecureDesktop'
   ExpectedValue    = 1

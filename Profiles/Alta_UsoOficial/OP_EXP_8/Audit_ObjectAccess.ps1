@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Audit_ObjectAccess'
   Description      = 'Auditar el acceso a objetos'
   Type             = 'Security'
+  EnsMeasure       = 'op.exp.8'
   Area             = 'Event Audit'
   Property         = 'AuditObjectAccess'
   ExpectedValue    = 3

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'UserRights_CreatePermanentObjects'
   Description      = 'Crear objetos compartidos permanentes'
   Type             = 'Security'
+  EnsMeasure       = 'op.acc.4'
   Area             = 'Privilege Rights'
   Property         = 'SeCreatePermanentPrivilege'
   ExpectedValue    = @()

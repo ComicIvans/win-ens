@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name        = 'Firewall'
   Description = 'Firewall'
   Type        = 'Custom'
+  EnsMeasure  = 'mp.com.1'
   IsValid     = $null
   Windows     = $null
   OtherFw     = $null

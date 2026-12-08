@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Audit_DirectoryServiceAccess'
   Description      = 'Auditar el acceso al servicio de directorio'
   Type             = 'Security'
+  EnsMeasure       = 'op.exp.8'
   Area             = 'Event Audit'
   Property         = 'AuditDSAccess'
   ExpectedValue    = 3

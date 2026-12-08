@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'EventLog_Sys_RetentionMethod'
   Description      = 'Sistema: Método de retención del registro'
   Type             = 'Registry'
+  EnsMeasure       = 'op.exp.8'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\System'
   Property         = 'Retention'
   ExpectedValue    = 0

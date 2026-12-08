@@ -8,6 +8,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name                 = 'Pwd_ExpireEnabled'
   Description          = 'Cuentas cuyas contraseñas nunca expiran'
   Type                 = 'Custom'
+  EnsMeasure           = 'op.acc.6'
   IsValid              = $null
   CurrentValue         = $null
   Accounts             = $null

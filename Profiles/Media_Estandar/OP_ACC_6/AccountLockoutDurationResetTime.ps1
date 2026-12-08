@@ -8,6 +8,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name                     = 'AccountLockoutDurationResetTime'
   Description              = 'Duración de bloqueo de cuenta y restablecimiento del contador'
   Type                     = 'Custom'
+  EnsMeasure               = 'op.acc.6'
   Area                     = 'System Access'
   DurationComparisonMethod = 'AllowedValues'
   # Debe utilizarse un valor de -1 o uno mayor o igual al de la siguiente
@@ -140,6 +141,15 @@ function Assert-Policy {
       # Values that were not defined originally cannot be removed with secedit, so they are not compared
       $durationRestored = $null -eq $bk['LockoutDuration'] -or (Test-PolicyValueEqual -Current $PolicyMeta.CurrentDuration -Expected $bk['LockoutDuration'])
       $resetRestored = $null -eq $bk['ResetLockoutCount'] -or (Test-PolicyValueEqual -Current $PolicyMeta.CurrentReset -Expected $bk['ResetLockoutCount'])
+      # The restorable values match, but a value that was not defined originally now has one. With an original
+      # threshold of 0 (restored in the same run) both values have no effect, so it is only reported otherwise
+      $undefinedNowSet = ($null -eq $bk['LockoutDuration'] -and $null -ne $PolicyMeta.CurrentDuration) -or ($null -eq $bk['ResetLockoutCount'] -and $null -ne $PolicyMeta.CurrentReset)
+      $originalThreshold = $Backup['AccountLockoutThreshold']
+      $thresholdDisabled = $null -eq $originalThreshold -or "$originalThreshold" -eq '0'
+      if ($durationRestored -and $resetRestored -and $undefinedNowSet -and -not $thresholdDisabled) {
+        $PolicyMeta | Add-Member -NotePropertyName RestoreUnavailable -NotePropertyValue $true -Force
+        $PolicyMeta | Add-Member -NotePropertyName RestoreUnavailableReason -NotePropertyValue 'La duración del bloqueo o el tiempo para restablecer el contador no estaban definidos originalmente y no se pueden eliminar con secedit, por lo que se mantienen los valores actuales.' -Force
+      }
       return ($durationRestored -and $resetRestored)
     }
   }

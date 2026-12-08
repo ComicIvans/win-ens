@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Pwd_MinimumPasswordLength'
   Description      = 'Longitud mínima de la contraseña'
   Type             = 'Security'
+  EnsMeasure       = 'op.acc.6'
   Area             = 'System Access'
   Property         = 'MinimumPasswordLength'
   ExpectedValue    = 10

@@ -10,6 +10,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Logon_SmartCardRemovalBehavior'
   Description      = 'Inicio de sesión interactivo: comportamiento de extracción de tarjeta inteligente'
   Type             = 'Registry'
+  EnsMeasure       = 'mp.eq.2'
   Path             = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
   Property         = 'ScRemoveOption'
   ExpectedValue    = 1

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Audit_SystemEvents'
   Description      = 'Auditar eventos del sistema'
   Type             = 'Security'
+  EnsMeasure       = 'op.exp.8'
   Area             = 'Event Audit'
   Property         = 'AuditSystemEvents'
   ExpectedValue    = 1

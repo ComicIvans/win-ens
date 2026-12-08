@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'NetSec_RestrictNTLM_AuthInDomain'
   Description      = 'Seguridad de red: restringir NTLM: autenticación NTLM en este dominio'
   Type             = 'Registry'
+  EnsMeasure       = 'mp.com.3'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters'
   Property         = 'RestrictNTLMInDomain'
   ValueKind        = 'DWord'

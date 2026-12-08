@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_DoSvc'
   Description   = 'Optimización de distribución (DoSvc)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.4'
   ServiceName   = 'DoSvc'
   ExpectedValue = 'Automatic'
 }

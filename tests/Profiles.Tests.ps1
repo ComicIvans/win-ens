@@ -80,8 +80,30 @@ Describe 'Shipped policies' {
       elseif ($meta.Type -eq 'Service' -and ($meta.ServiceName -in $vmServices -or $meta.ServiceName -like 'vmic*') -and (ConvertTo-ServiceStartValue $meta.ExpectedValue) -eq 4) { $expected = 'VirtualMachine' }
       elseif ($meta.Type -eq 'Security' -and $meta.Property -eq 'SeDenyRemoteInteractiveLogonRight' -and @($meta.ExpectedValue).Count -gt 0) { $expected = 'RemoteDesktop' }
       elseif ($meta.Type -eq 'Security' -and $meta.Property -eq 'SeRemoteInteractiveLogonRight' -and @($meta.ExpectedValue).Count -eq 0) { $expected = 'RemoteDesktop' }
+      elseif ($meta.Type -eq 'Registry' -and $meta.Property -eq 'LimitBlankPasswordUse' -and $meta.ExpectedValue -eq 1) { $expected = 'RemoteDesktop' }
       if ($expected -and $meta.AccessRisk -ne $expected) { "$($_.File): AccessRisk should be '$expected'" }
       if ($meta.AccessRisk -and $meta.AccessRisk -notin @('RemoteDesktop', 'VirtualMachine')) { "$($_.File): unknown AccessRisk '$($meta.AccessRisk)'" }
+    }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'name the measure of Annex II of the ENS (RD 311/2022) that each policy implements' {
+    $measures = @('op.acc.1', 'op.acc.2', 'op.acc.3', 'op.acc.4', 'op.acc.5', 'op.acc.6', 'op.exp.1', 'op.exp.2', 'op.exp.3', 'op.exp.4', 'op.exp.5', 'op.exp.6', 'op.exp.7', 'op.exp.8', 'op.exp.9', 'op.exp.10', 'mp.eq.1', 'mp.eq.2', 'mp.eq.3', 'mp.eq.4', 'mp.com.1', 'mp.com.2', 'mp.com.3', 'mp.com.4', 'mp.info.6')
+    $failures = $Script:Policies | Where-Object { $_.Meta.EnsMeasure -notin $measures } | ForEach-Object { "$($_.File): '$($_.Meta.EnsMeasure)'" }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'give a policy the same ENS measure in every profile' {
+    $failures = $Script:Policies | Group-Object { $_.Meta.Name } | Where-Object { @($_.Group.Meta.EnsMeasure | Select-Object -Unique).Count -gt 1 } |
+      ForEach-Object { "$($_.Name): $(@($_.Group.Meta.EnsMeasure | Select-Object -Unique) -join ', ')" }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'state the guide, category and information each profile follows' {
+    $failures = foreach ($dir in Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Directory) {
+      $manifest = Get-Content -LiteralPath (Join-Path $dir.FullName 'profile.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+      if (-not $manifest.Baseline -or $manifest.Baseline.Guide -notmatch '\ACCN-STIC-' -or $manifest.Baseline.Category -notin @('MEDIA', 'ALTA') -or -not $manifest.Baseline.Information) { $dir.Name }
+      elseif (-not $dir.Name.StartsWith($manifest.Baseline.Category, [System.StringComparison]::OrdinalIgnoreCase)) { "$($dir.Name): category $($manifest.Baseline.Category)" }
     }
     $failures | Should -BeNullOrEmpty
   }

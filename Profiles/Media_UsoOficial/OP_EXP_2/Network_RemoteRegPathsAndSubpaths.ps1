@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Network_RemoteRegPathsAndSubpaths'
   Description      = 'Acceso a redes: rutas y subrutas del Registro accesibles remotamente'
   Type             = 'Registry'
+  EnsMeasure       = 'op.acc.2'
   Path             = 'HKLM:\System\CurrentControlSet\Control\SecurePipeServers\winreg\AllowedPaths'
   Property         = 'Machine'
   ValueKind        = 'MultiString'

@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_Netlogon'
   Description   = 'Net Logon (Netlogon)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'Netlogon'
   ExpectedValue = 'Disabled'
 }

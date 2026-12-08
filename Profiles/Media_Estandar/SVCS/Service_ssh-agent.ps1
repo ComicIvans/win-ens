@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_ssh-agent'
   Description   = 'OpenSSH Authentication Agent (ssh-agent)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'ssh-agent'
   ExpectedValue = 'Disabled'
 }

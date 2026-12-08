@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_CDPSvc'
   Description   = 'Servicio de plataforma de dispositivos conectados (CDPSvc)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'CDPSvc'
   ExpectedValue = 'Automatic'
 }

@@ -84,4 +84,18 @@ Describe 'AccountLockoutDurationResetTime (<ProfileName>)' -ForEach $policyFiles
     Assert-Policy | Should -BeFalse
     Remove-Variable -Name Info -Scope Global
   }
+
+  It 'reports values that were not defined originally only when the original threshold was not 0' {
+    $Global:Info = @{ Action = 'Restore' }
+    $Script:Lines = @('[System Access]', 'LockoutDuration = -1', 'ResetLockoutCount = 15')
+    Initialize-Policy
+    $Backup = @{ AccountLockoutDurationResetTime = @{ LockoutDuration = $null; ResetLockoutCount = $null }; AccountLockoutThreshold = 0 }
+    Assert-Policy | Should -BeTrue
+    [bool]$PolicyMeta.RestoreUnavailable | Should -BeFalse
+    $Backup['AccountLockoutThreshold'] = 5
+    Assert-Policy | Should -BeTrue
+    $PolicyMeta.RestoreUnavailable | Should -BeTrue
+    $PolicyMeta.RestoreUnavailableReason | Should -Match 'secedit'
+    Remove-Variable -Name Info -Scope Global
+  }
 }

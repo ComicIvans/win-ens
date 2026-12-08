@@ -65,7 +65,7 @@ function Resolve-AccessRiskPolicies {
 
   Write-Host ""
   if ($remoteSession) {
-    Show-Warning "Se está ejecutando en una sesión de Escritorio remoto y el perfil deshabilita o bloquea el Escritorio remoto. La sesión actual normalmente se mantiene, pero no podrás volver a conectarte tras desconectarte o reiniciar."
+    Show-Warning "Se está ejecutando en una sesión de Escritorio remoto y el perfil incluye políticas que pueden impedir el acceso por Escritorio remoto (servicios, permisos, cortafuegos o cuentas con contraseña en blanco). La sesión actual normalmente se mantiene, pero no podrás volver a conectarte tras desconectarte o reiniciar."
   }
   if ($platform) {
     Show-Warning "Este equipo es una máquina virtual ($platform) y el perfil deshabilita los servicios de integración con el hipervisor (apagado ordenado, sincronización horaria, intercambio de datos, copias de seguridad del host...)."
@@ -100,6 +100,11 @@ function Resolve-AccessRiskPolicies {
 
   foreach ($p in $affected) {
     [void]$Global:GroupMetaStore[$p.Group].Planned.Remove($p.Name)
+    # The excluded policy is not run: its status and, if nothing else is planned, the status of its group are final
+    $groupInfo = $Global:GroupMetaStore[$p.Group].GroupInfo
+    $excludedInfo = @($groupInfo.Policies | Where-Object { $_.Name -eq $p.Name })[0]
+    if ($excludedInfo) { $excludedInfo.Status = 'Skipped' }
+    if ($Global:GroupMetaStore[$p.Group].Planned.Count -eq 0) { $groupInfo.Status = 'Completed' }
     $reason = if ($p.Risk -eq 'RemoteDesktop') {
       "No se ha aplicado para no perder el acceso por Escritorio remoto. Aplícala desde la consola local o ejecuta de nuevo con -Force."
     }
@@ -194,6 +199,13 @@ function Invoke-Profile {
   $Global:Info.PlannedChanges = 0
   $Global:Info | Add-Member -NotePropertyName AppliedChanges -NotePropertyValue 0 -Force
 
+  # A version of Windows that no longer receives security updates (checked before the profile) is a pending manual
+  # action. A version that only receives them with ESU is just a warning, because enrollment cannot be checked
+  if ($Global:Info.Action -ne 'Restore' -and $Global:Info.PSObject.Properties['System'] -and $Global:Info.System -and
+    $Global:Info.System.Support -and $Global:Info.System.Support.Status -eq 'Unsupported') {
+    Add-ManualAction -GroupName 'Sistema' -PolicyName 'Windows_Support' -Reason $Global:Info.System.Support.Message
+  }
+
   # User hives left mounted by an interrupted execution
   try {
     Clear-StaleUserHiveMount
@@ -239,6 +251,12 @@ function Invoke-Profile {
 
   # Groups and policies to execute: the profile manifest, or the content of the backup for a restore
   $profileManifest = Get-ProfileManifest -ProfileName $ProfileName
+  # Guide the profile follows, shown and recorded in the reports
+  if ($profileManifest -and $profileManifest.Baseline) {
+    $baseline = $profileManifest.Baseline
+    $ProfileInfo | Add-Member -NotePropertyName Baseline -NotePropertyValue $baseline -Force
+    Show-Info "[$ProfileName] Guía de referencia: $($baseline.Guide) (categoría $($baseline.Category), información $($baseline.Information))."
+  }
   if ($isRestore) {
     try {
       $groups = @(Get-RestorePlan -FolderPath $Global:BackupFolderPath -Manifest $profileManifest)
@@ -313,6 +331,10 @@ function Invoke-Profile {
             continue
           }
           $planned[$name] = $true
+          # Information the operator needs before the policy is applied (for example, a generic value that should be customised)
+          if ($policyMeta.SetNotice) {
+            Show-Warning "[$($g.Name)] [$name] $($policyMeta.SetNotice)"
+          }
         }
         $Global:GroupMetaStore[$g.Name].Planned = $planned
       }
@@ -377,11 +399,41 @@ function Invoke-Profile {
       Remove-EmptyBackupFolder -FolderPath $Global:BackupFolderPath
     }
     elseif ($isRestore) {
-      # Plan: every policy loaded from the backup is restored
+      # Plan: only the policies whose current value differs from the backup are copied and restored. A policy whose
+      # check could not run is planned, so that the restore reports the problem
       foreach ($g in $ExecutableGroups) {
+        try {
+          Invoke-Group -ProfileName $ProfileName -ProfilePath $profilePath -GroupName $g.Name -GroupMeta $Global:GroupMetaStore[$g.Name] -Manifest $g -Action "RestorePending"
+        }
+        catch {
+          Exit-WithError "[$ProfileName] Ha ocurrido un problema comprobando qué hay que restaurar en el grupo '$($g.Name)': $_"
+        }
         $planned = [ordered]@{}
-        foreach ($name in $Global:PolicyMetaStore[$g.Name].Keys) { $planned[$name] = $true }
+        $groupInfo = $Global:GroupMetaStore[$g.Name].GroupInfo
+        foreach ($name in $Global:PolicyMetaStore[$g.Name].Keys) {
+          $policyMeta = $Global:PolicyMetaStore[$g.Name][$name]
+          $policyInfo = @($groupInfo.Policies | Where-Object { $_.Name -eq $name })[0]
+          if ($policyMeta.RestorePending -ne $false) {
+            $planned[$name] = $true
+            if ($policyInfo) { $policyInfo.Status = 'Pending' }
+          }
+          elseif ($policyInfo) {
+            # Not restored: it already has the value of the backup, or the backup holds no value that can be restored
+            $policyInfo.Status = if ($policyMeta.RestoreUnavailable) { 'Skipped' } else { 'Compliant' }
+          }
+        }
         $Global:GroupMetaStore[$g.Name].Planned = $planned
+        if ($planned.Count -eq 0) { $groupInfo.Status = 'Completed' }
+      }
+      Save-GlobalInfo
+      if ((Get-PlannedPolicyCount -Groups $ExecutableGroups) -eq 0) {
+        $unrestorable = @($Global:Info.ManualActions | Where-Object { $_ }).Count
+        if ($unrestorable -gt 0) {
+          Show-Warning "[$ProfileName] No hay nada que se pueda restaurar automáticamente: $unrestorable política(s) no tienen el valor de la copia y requieren una acción manual."
+        }
+        else {
+          Show-Success "[$ProfileName] El equipo ya tiene los valores de la copia: no hay nada que restaurar."
+        }
       }
 
       # A copy taken before a restore holds hardened values: restoring it applies the profile again, so the same
@@ -536,7 +588,7 @@ function Invoke-Group {
     [Parameter(Mandatory = $true)]
     [PSCustomObject]$Manifest,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -547,8 +599,11 @@ function Invoke-Group {
     return
   }
 
-  $GroupMeta.GroupInfo.Status = $Action
-  Save-GlobalInfo
+  # Checking what a restore would change is part of the planning: it does not change the status of the group
+  if ($Action -ne "RestorePending") {
+    $GroupMeta.GroupInfo.Status = $Action
+    Save-GlobalInfo
+  }
 
   switch ($Action) {
     "Initialize" {
@@ -771,6 +826,7 @@ function Invoke-Group {
       Show-Header1Line $GroupName.Replace('_', '.').ToLower()
     }
     "Assert" {}
+    "RestorePending" {}
   }
 
   # Reset all policies' status
@@ -788,7 +844,13 @@ function Invoke-Group {
       # Only the planned policies are shown, backed up, changed and validated
       if ($null -ne $GroupMeta.Planned -and $Action -in @("Test", "Backup", "Set", "Restore", "Assert") -and -not $GroupMeta.Planned.Contains($PolicyInfo.Name)) {
         if ($Action -ne "Test") {
-          $PolicyInfo.Status = if ($Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name].IsValid) { 'Compliant' } else { 'Skipped' }
+          $skippedMeta = $Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name]
+          # When restoring, a policy that is not planned already has the value of the backup, unless the backup holds
+          # no value that can be restored
+          $PolicyInfo.Status = if ($Global:Info.Action -eq "Restore") {
+            if ($skippedMeta.RestorePending -eq $false -and -not $skippedMeta.RestoreUnavailable) { 'Compliant' } else { 'Skipped' }
+          }
+          elseif ($skippedMeta.IsValid) { 'Compliant' } else { 'Skipped' }
         }
         continue
       }

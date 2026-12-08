@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_UsoSvc'
   Description   = 'Servicio orquestador de actualizaciones (UsoSvc)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.4'
   ServiceName   = 'UsoSvc'
   ExpectedValue = 'Automatic'
 }

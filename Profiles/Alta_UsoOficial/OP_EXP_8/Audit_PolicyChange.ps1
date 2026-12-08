@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'Audit_PolicyChange'
   Description      = 'Auditar el cambio de directivas'
   Type             = 'Security'
+  EnsMeasure       = 'op.exp.8'
   Area             = 'Event Audit'
   Property         = 'AuditPolicyChange'
   ExpectedValue    = 3

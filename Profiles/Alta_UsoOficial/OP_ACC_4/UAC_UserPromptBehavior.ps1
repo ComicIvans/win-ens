@@ -10,6 +10,7 @@ $PolicyMeta = [PSCustomObject]@{
     Name             = 'UAC_UserPromptBehavior'
     Description      = 'Control de cuentas de usuario: comportamiento de la petición de elevación para los usuarios estándar'
     Type             = 'Registry'
+    EnsMeasure       = 'op.acc.4'
     Path             = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     Property         = 'ConsentPromptBehaviorUser'
     ExpectedValue    = 1

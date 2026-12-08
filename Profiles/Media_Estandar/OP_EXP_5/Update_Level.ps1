@@ -8,6 +8,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name                   = 'Update_Level'
   Description            = 'Nivel de actualización'
   Type                   = 'Custom'
+  EnsMeasure             = 'op.exp.4'
   IsValid                = $null
   MaxDaysSinceLastUpdate = 60
   LastUpdate             = $null

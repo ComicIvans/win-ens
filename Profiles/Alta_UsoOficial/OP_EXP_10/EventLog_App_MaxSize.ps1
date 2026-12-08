@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'EventLog_App_MaxSize'
   Description      = 'Aplicación: Tamaño máximo del registro'
   Type             = 'Registry'
+  EnsMeasure       = 'op.exp.8'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application'
   Property         = 'MaxSize'
   ExpectedValue    = 33554432

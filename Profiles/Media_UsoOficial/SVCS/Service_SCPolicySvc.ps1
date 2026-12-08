@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_SCPolicySvc'
   Description   = 'Directiva de extracción de tarjetas inteligentes (SCPolicySvc)'
   Type          = 'Service'
+  EnsMeasure    = 'mp.eq.2'
   ServiceName   = 'SCPolicySvc'
   ExpectedValue = 'Automatic'
 }

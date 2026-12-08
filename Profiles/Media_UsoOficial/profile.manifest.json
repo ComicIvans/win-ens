@@ -1,5 +1,10 @@
 ﻿{
   "Name": "Media_UsoOficial",
+  "Baseline": {
+    "Guide": "CCN-STIC-599AB23",
+    "Category": "MEDIA",
+    "Information": "Uso Oficial"
+  },
   "Groups": [
     {
       "Name": "OP_ACC_4",
@@ -120,11 +125,16 @@
     },
     {
       "Name": "OP_EXP_5",
-      "Policies": ["Firewall", "Update_Level"]
+      "Policies": [
+        "Firewall",
+        "Update_Level"
+      ]
     },
     {
       "Name": "OP_EXP_6",
-      "Policies": ["Antivirus"]
+      "Policies": [
+        "Antivirus"
+      ]
     },
     {
       "Name": "OP_EXP_8",

@@ -1,5 +1,10 @@
 ﻿{
     "Name":  "Media_Estandar",
+    "Baseline":  {
+                     "Guide":  "CCN-STIC-599AB23",
+                     "Category":  "MEDIA",
+                     "Information":  "Estándar"
+                 },
     "Groups":  [
                    {
                        "Name":  "OP_ACC_4",

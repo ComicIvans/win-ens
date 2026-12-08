@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_XblAuthManager'
   Description   = 'Administración de autenticación de Xbox Live (XblAuthManager)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'XblAuthManager'
   ExpectedValue = 'Disabled'
 }

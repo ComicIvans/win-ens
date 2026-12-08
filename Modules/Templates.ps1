@@ -9,10 +9,13 @@ $ConfigTemplate = [PSCustomObject]@{
   EnforceMinimumPolicyValues       = $false
   TestOnlyEnabled                  = $false
   SaveResultsAsCSV                 = $false
+  SaveEvidenceReport               = $true
   StopOnProfileError               = $true
   MaxValidationIterations          = 5
   RemoveUnknownPrivilegeSetEntries = $false
   CreateRestorePoint               = $true
+  LegalNoticeCaption               = ''
+  LegalNoticeText                  = ''
   ScriptsEnabled                   = [ordered]@{}
 }
 

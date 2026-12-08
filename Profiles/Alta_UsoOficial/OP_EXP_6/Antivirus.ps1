@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name                 = 'Antivirus'
   Description          = 'Antivirus'
   Type                 = 'Custom'
+  EnsMeasure           = 'op.exp.6'
   IsValid              = $null
   Defender             = $null
   OtherAv              = $null

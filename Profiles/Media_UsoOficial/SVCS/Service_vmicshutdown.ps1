@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_vmicshutdown'
   Description   = 'Servicio de cierre de invitado de Hyper-V (vmicshutdown)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'vmicshutdown'
   ExpectedValue = 'Disabled'
   AccessRisk    = 'VirtualMachine'

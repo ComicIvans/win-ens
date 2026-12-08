@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_SessionEnv'
   Description   = 'Configuración de Escritorio remoto (SessionEnv)'
   Type          = 'Service'
+  EnsMeasure    = 'op.acc.4'
   ServiceName   = 'SessionEnv'
   ExpectedValue = 'Disabled'
   AccessRisk    = 'RemoteDesktop'

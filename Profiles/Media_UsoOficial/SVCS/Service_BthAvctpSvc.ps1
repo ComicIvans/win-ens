@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name          = 'Service_BthAvctpSvc'
   Description   = 'Servicio AVCTP (BthAvctpSvc)'
   Type          = 'Service'
+  EnsMeasure    = 'op.exp.2'
   ServiceName   = 'BthAvctpSvc'
   ExpectedValue = 'Automatic'
 }

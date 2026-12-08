@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'NetSec_LMCompatibilityLevel'
   Description      = 'Seguridad de red: nivel de autenticación de LAN Manager'
   Type             = 'Registry'
+  EnsMeasure       = 'mp.com.3'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
   Property         = 'LmCompatibilityLevel'
   ExpectedValue    = 5

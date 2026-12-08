@@ -26,7 +26,7 @@ BeforeAll {
   $Script:ProfileName = 'Media_Estandar'
 
   function Reset-Flow {
-    param([string]$Action = 'Set', [switch]$Simulate)
+    param([string]$Action = 'Set', [switch]$Simulate, [object]$System = $null)
     $Global:Info = [PSCustomObject]@{
       Timestamp      = '2026-01-01_00-00-00'
       MachineId      = 'test-machine'
@@ -39,6 +39,7 @@ BeforeAll {
       ManualActions  = @()
       PlannedChanges = 0
       AppliedChanges = 0
+      System         = $System
     }
     $Global:Config = [PSCustomObject]@{
       ScriptsEnabled          = @{ $Script:ProfileName = $true }
@@ -89,6 +90,42 @@ Describe 'Invoke-Profile' {
     @($Global:Info.ManualActions).Count | Should -Be 1
     $Global:Info.ManualActions[0].Policy | Should -Be 'B'
     $Global:Info.ManualActions[0].Reason | Should -Be 'Hazlo a mano.'
+  }
+
+  It 'reports a version of Windows without security updates as a manual action of a <Action>' -ForEach @(
+    @{ Action = 'Set'; Status = 'Unsupported' }
+    @{ Action = 'Test'; Status = 'Unsupported' }
+  ) {
+    Reset-Flow -Action $Action -System ([PSCustomObject]@{ Support = [PSCustomObject]@{ Status = $Status; Message = 'Sin actualizaciones.' } })
+    $Global:Info.ManualActions = @([PSCustomObject]@{ Group = 'Old'; Policy = 'Old'; Reason = 'previous run' })
+    Invoke-Profile -ProfileName $Script:ProfileName
+    $windows = @($Global:Info.ManualActions | Where-Object { $_.Group -eq 'Sistema' -and $_.Policy -eq 'Windows_Support' })
+    $windows.Count | Should -Be 1
+    $windows[0].Reason | Should -Be 'Sin actualizaciones.'
+    @($Global:Info.ManualActions | Where-Object { $_.Group -eq 'Old' }).Count | Should -Be 0
+  }
+
+  It 'does not report a version of Windows that is supported, ending or covered by ESU as a manual action (<Status>)' -ForEach @(
+    @{ Status = 'Ending' }
+    @{ Status = 'Esu' }
+  ) {
+    Reset-Flow -Action 'Test' -System ([PSCustomObject]@{ Support = [PSCustomObject]@{ Status = $Status; Message = 'Pronto.' } })
+    Invoke-Profile -ProfileName $Script:ProfileName
+    @($Global:Info.ManualActions | Where-Object { $_.Group -eq 'Sistema' }).Count | Should -Be 0
+  }
+
+  It 'shows the notice of a policy that is going to be applied' {
+    Reset-Flow
+    Mock Show-Warning { }
+    Mock Invoke-Group {
+      $Script:Calls.Add("$Action")
+      if ($Action -eq 'Initialize') {
+        $Global:PolicyMetaStore[$GroupName] = [ordered]@{ A = [PSCustomObject]@{ Initialized = $true; IsValid = $false; SetNotice = 'Personaliza el texto' } }
+        $GroupMeta.Initialized = $true
+      }
+    }
+    Invoke-Profile -ProfileName $Script:ProfileName
+    Should -Invoke Show-Warning -ParameterFilter { $Message -match 'Personaliza el texto' }
   }
 
   It 'saves the restart notice before changing anything' {
@@ -191,6 +228,87 @@ Describe 'Invoke-Profile' {
       Invoke-Profile -ProfileName $Script:ProfileName
       $Global:Info.AppliedChanges | Should -Be 0
       Test-Path -LiteralPath $Global:PendingRestartPath | Should -BeFalse
+    }
+
+    It 'neither copies nor restores anything, nor saves a restart notice, when every policy already has the value of the backup' {
+      Mock Invoke-Group {
+        $Script:Calls.Add("$Action")
+        if ($Action -eq 'Initialize') {
+          $Global:PolicyMetaStore[$GroupName] = [ordered]@{ A = [PSCustomObject]@{ Initialized = $true; IsValid = $false } }
+          $GroupMeta.Initialized = $true
+        }
+        if ($Action -eq 'RestorePending') {
+          foreach ($p in $Global:PolicyMetaStore[$GroupName].Values) { $p | Add-Member -NotePropertyName RestorePending -NotePropertyValue $false -Force }
+        }
+      }
+      Invoke-Profile -ProfileName $Script:ProfileName
+      $Script:Calls | Should -Contain 'RestorePending'
+      $Script:Calls | Should -Not -Contain 'Backup'
+      $Script:Calls | Should -Not -Contain 'Restore'
+      $Script:Calls | Should -Not -Contain 'Assert'
+      $Global:Info.PlannedChanges | Should -Be 0
+      Test-Path -LiteralPath $Global:PreRestoreFolderPath | Should -BeFalse
+      Test-Path -LiteralPath $Global:PendingRestartPath | Should -BeFalse
+      $Global:Info.Profile.Status | Should -Be 'Completed'
+    }
+
+    It 'only copies and restores the policies that differ from the backup' {
+      Mock Invoke-Group {
+        $Script:Calls.Add("$Action")
+        if ($Action -eq 'Initialize') {
+          $Global:PolicyMetaStore[$GroupName] = [ordered]@{
+            A = [PSCustomObject]@{ Initialized = $true; IsValid = $false }
+            B = [PSCustomObject]@{ Initialized = $true; IsValid = $false }
+          }
+          $GroupMeta.Initialized = $true
+        }
+        if ($Action -eq 'RestorePending') {
+          $Global:PolicyMetaStore[$GroupName]['A'] | Add-Member -NotePropertyName RestorePending -NotePropertyValue $true -Force
+          $Global:PolicyMetaStore[$GroupName]['B'] | Add-Member -NotePropertyName RestorePending -NotePropertyValue $false -Force
+        }
+      }
+      Set-Content -LiteralPath (Join-Path $Global:BackupFolderPath 'G.json') -Value '{ "A": 1, "B": 2 }' -Encoding UTF8
+      Invoke-Profile -ProfileName $Script:ProfileName
+      @($Global:GroupMetaStore['G'].Planned.Keys) | Should -Be @('A')
+      $Global:Info.PlannedChanges | Should -Be 1
+      $Script:Calls | Should -Contain 'Restore'
+    }
+
+    It 'does not report the version of Windows as a manual action of a restore' {
+      $Global:Info.System = [PSCustomObject]@{ Support = [PSCustomObject]@{ Status = 'Unsupported'; Message = 'x' } }
+      Invoke-Profile -ProfileName $Script:ProfileName
+      @($Global:Info.ManualActions | Where-Object { $_.Group -eq 'Sistema' }).Count | Should -Be 0
+    }
+
+    It 'records which policies already have the value of the backup and which cannot be restored' {
+      Mock Show-Warning { }
+      Mock Show-Success { }
+      Mock Invoke-Group {
+        $Script:Calls.Add("$Action")
+        if ($Action -eq 'Initialize') {
+          $Global:PolicyMetaStore[$GroupName] = [ordered]@{
+            A = [PSCustomObject]@{ Initialized = $true; IsValid = $true }
+            B = [PSCustomObject]@{ Initialized = $true; IsValid = $true }
+          }
+          $GroupMeta.GroupInfo.Policies = @([PSCustomObject]@{ Name = 'A'; Status = 'Pending' }, [PSCustomObject]@{ Name = 'B'; Status = 'Pending' })
+          $GroupMeta.Initialized = $true
+        }
+        if ($Action -eq 'RestorePending') {
+          $Global:PolicyMetaStore[$GroupName]['A'] | Add-Member -NotePropertyName RestorePending -NotePropertyValue $false -Force
+          $Global:PolicyMetaStore[$GroupName]['B'] | Add-Member -NotePropertyName RestorePending -NotePropertyValue $false -Force
+          $Global:PolicyMetaStore[$GroupName]['B'] | Add-Member -NotePropertyName RestoreUnavailable -NotePropertyValue $true -Force
+          Add-ManualAction -GroupName $GroupName -PolicyName 'B' -Reason 'La copia no contiene un valor.'
+        }
+      }
+      Set-Content -LiteralPath (Join-Path $Global:BackupFolderPath 'G.json') -Value '{ "A": 1, "B": null }' -Encoding UTF8
+      Invoke-Profile -ProfileName $Script:ProfileName
+      $group = $Global:GroupMetaStore['G'].GroupInfo
+      $group.Status | Should -Be 'Completed'
+      @($group.Policies | Where-Object { $_.Name -eq 'A' })[0].Status | Should -Be 'Compliant'
+      @($group.Policies | Where-Object { $_.Name -eq 'B' })[0].Status | Should -Be 'Skipped'
+      Should -Invoke Show-Warning -ParameterFilter { $Message -match 'No hay nada que se pueda restaurar automáticamente: 1 ' }
+      Should -Invoke Show-Success -Times 0 -ParameterFilter { $Message -match 'ya tiene los valores de la copia' }
+      $Script:Calls | Should -Not -Contain 'Restore'
     }
 
     It 'puts back the previous restart notice when the restore changed nothing' {

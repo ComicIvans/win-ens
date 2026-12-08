@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'UserRights_LogonAsService'
   Description      = 'Iniciar sesión como servicio'
   Type             = 'Security'
+  EnsMeasure       = 'op.acc.4'
   Area             = 'Privilege Rights'
   Property         = 'SeServiceLogonRight'
   ExpectedValue    = @()

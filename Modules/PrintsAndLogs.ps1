@@ -231,6 +231,12 @@ function Show-TableRow {
         [object]$CurrentValue,
         [switch]$ValidValue
     )
+    # The evidence report uses the values shown here: some custom policies do not keep them in their metadata.
+    # $PolicyMeta comes from the scope of the policy that prints the row
+    if ($PolicyMeta -is [System.Management.Automation.PSCustomObject]) {
+        $PolicyMeta | Add-Member -NotePropertyName ReportedExpected -NotePropertyValue $ExpectedValue -Force
+        $PolicyMeta | Add-Member -NotePropertyName ReportedCurrent -NotePropertyValue $CurrentValue -Force
+    }
     $col2 = $Global:ExpectedColWidth
     $col3 = $Global:CurrentColWidth
     $col1 = $Global:MaxLineLength - 6 - $col2 - $col3
@@ -287,6 +293,8 @@ function Show-TableRow {
         $csvE = '"' + ($ExpectedValue -replace '"', '""') + '"'
         $csvC = '"' + ($CurrentValue -replace '"', '""') + '"'
         $csvV = if ($isValid) { "true" } else { "false" }
-        $Global:ResultsWriter.WriteLine("$($GroupName),$($PolicyInfo.Name),$csvP,$csvE,$csvC,$csvV")
+        # $PolicyMeta comes from the scope of the policy that prints the row
+        $csvM = if ($PolicyMeta -and $PolicyMeta.EnsMeasure) { "$($PolicyMeta.EnsMeasure)" } else { "" }
+        $Global:ResultsWriter.WriteLine("$($GroupName),$($PolicyInfo.Name),$csvM,$csvP,$csvE,$csvC,$csvV")
     }
 }

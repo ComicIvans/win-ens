@@ -294,6 +294,59 @@ function Register-AppliedChange {
   $Global:Info.AppliedChanges++
 }
 
+# Records whether restoring the policy would change anything (action RestorePending). Policies that already have the
+# value of the backup are not planned: they are neither copied before the restore nor restored
+function Set-PolicyRestorePending {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$GroupName,
+    [Parameter(Mandatory = $true)]
+    [PSCustomObject]$PolicyInfo,
+    [Parameter(Mandatory = $true)]
+    [PSCustomObject]$PolicyMeta,
+    [Parameter(Mandatory = $true)]
+    [bool]$Pending,
+    # The value differs from the backup, but the backup does not hold a value that can be restored
+    [Parameter()]
+    [switch]$Unavailable,
+    [Parameter()]
+    [string]$Reason = 'La copia de respaldo no contiene un valor que se pueda restaurar, por lo que se mantiene el valor actual.'
+  )
+  if ($Unavailable) {
+    Add-ManualAction -GroupName $GroupName -PolicyName $PolicyInfo.Name -Reason $Reason
+  }
+  # Part of the policy could not be checked or restored (for example, an account or a user profile that no longer
+  # exists) and was already reported as a manual action: the policy does not have the value of the backup
+  $reported = @($Global:Info.ManualActions | Where-Object { $_ -and $_.Group -eq $GroupName -and $_.Policy -eq $PolicyInfo.Name }).Count -gt 0
+  $unrestorable = [bool]$Unavailable -or (-not $Pending -and $reported)
+  $PolicyMeta | Add-Member -NotePropertyName RestorePending -NotePropertyValue ($Pending -and -not $Unavailable) -Force
+  $PolicyMeta | Add-Member -NotePropertyName RestoreUnavailable -NotePropertyValue $unrestorable -Force
+  if (-not $Pending -and -not $unrestorable) {
+    Show-Info -Message "[$GroupName] [$($PolicyInfo.Name)] La política ya tiene el valor original. No se realizará ninguna acción."
+  }
+}
+
+# True if the current value of a registry policy matches the value saved in the backup
+function Test-RegistryRestoreMatch {
+  param(
+    [Parameter(Mandatory = $true)]
+    [PSCustomObject]$PolicyMeta,
+    [Parameter()]
+    [AllowNull()]
+    [object]$BackupValue
+  )
+  if ($PolicyMeta.ComparisonMethod -eq "ExactSet") {
+    # A missing value and an empty list are different: restoring removes the value that applying the profile created
+    if ($null -eq $PolicyMeta.CurrentValue -or $null -eq $BackupValue) {
+      return ($null -eq $PolicyMeta.CurrentValue -and $null -eq $BackupValue)
+    }
+    $currentSet = ConvertTo-RegistryNormalizedSet -Source $PolicyMeta.CurrentValue
+    $expectedSet = ConvertTo-RegistryNormalizedSet -Source $BackupValue
+    return (-not (Compare-Object -ReferenceObject $currentSet -DifferenceObject $expectedSet))
+  }
+  return (Test-PolicyValueEqual -Current $PolicyMeta.CurrentValue -Expected $BackupValue)
+}
+
 # Handles the execution of custom policies
 function Invoke-CustomPolicy {
   param (
@@ -306,7 +359,7 @@ function Invoke-CustomPolicy {
     [Parameter(Mandatory = $true)]
     [System.Collections.IDictionary]$Backup,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -404,6 +457,15 @@ function Invoke-CustomPolicy {
         }
         Show-Success "[$GroupName] [$($PolicyInfo.Name)] Copia de respaldo restaurada correctamente."
       }
+    }
+    "RestorePending" {
+      # Assert-Policy may set RestoreUnavailable when the backup holds no value that can be restored
+      $PolicyMeta | Add-Member -NotePropertyName RestoreUnavailable -NotePropertyValue $false -Force
+      $PolicyMeta | Add-Member -NotePropertyName RestoreUnavailableReason -NotePropertyValue $null -Force
+      $pending = -not (Assert-Policy)
+      $restoreArgs = @{ GroupName = $GroupName; PolicyInfo = $PolicyInfo; PolicyMeta = $PolicyMeta; Pending = $pending; Unavailable = [bool]$PolicyMeta.RestoreUnavailable }
+      if ($PolicyMeta.RestoreUnavailableReason) { $restoreArgs.Reason = "$($PolicyMeta.RestoreUnavailableReason)" }
+      Set-PolicyRestorePending @restoreArgs
     }
     "Assert" {
       if (-not (Assert-Policy)) {
@@ -753,7 +815,7 @@ function Invoke-UserRegistryPolicy {
     [Parameter(Mandatory = $true)]
     [System.Collections.IDictionary]$Backup,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -925,6 +987,18 @@ function Invoke-UserRegistryPolicy {
       }
       Show-Success "$prefix Copia de respaldo restaurada."
     }
+    "RestorePending" {
+      try {
+        $map = ConvertFrom-UserRegistryBackup -Value $Backup[$PolicyInfo.Name] -ValueKind $valueKind
+      }
+      catch {
+        # The restore reports the error
+        Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending $true
+        return
+      }
+      & $reportRestoreUnavailable $map
+      Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending ((& $getRestorePending $map).Count -gt 0)
+    }
     "Assert" {
       Invoke-UserRegistryPolicy -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $Backup -Action "Initialize"
       switch ($Global:Info.Action) {
@@ -987,7 +1061,7 @@ function Invoke-RegistryPolicy {
     [Parameter(Mandatory = $true)]
     [System.Collections.IDictionary]$Backup,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -1106,6 +1180,9 @@ function Invoke-RegistryPolicy {
         }
       }
     }
+    "RestorePending" {
+      Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending (-not (Test-RegistryRestoreMatch -PolicyMeta $PolicyMeta -BackupValue $Backup[$PolicyInfo.Name]))
+    }
     "Assert" {
       Invoke-RegistryPolicy -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $Backup -Action "Initialize"
       switch ($Global:Info.Action) {
@@ -1117,36 +1194,7 @@ function Invoke-RegistryPolicy {
           }
         }
         "Restore" {
-          $isValid =
-          if ($PolicyMeta.ComparisonMethod -eq "ExactSet") {
-            function ConvertTo-NormalizedSet {
-              param (
-                [Parameter()]
-                [object]$Source
-              )
-
-              if ($null -eq $Source) { return , @() }
-
-              $items =
-              if ($Source -is [string]) { $Source.Split(',', [System.StringSplitOptions]::RemoveEmptyEntries) }
-              elseif ($Source -is [System.Array]) { $Source }
-              else { @($Source) }
-
-              $tokens = foreach ($v in $items) {
-                $t = $v.ToString().Trim()
-                if (-not $t) { continue }
-                $t
-              }
-
-              return , (@(@($tokens) | Sort-Object -Unique))
-            }
-            $currentSet = ConvertTo-NormalizedSet -Source $PolicyMeta.CurrentValue
-            $expectedSet = ConvertTo-NormalizedSet -Source $Backup[$PolicyInfo.Name]
-            -not (Compare-Object -ReferenceObject $currentSet -DifferenceObject $expectedSet)
-          }
-          else {
-            Test-PolicyValueEqual -Current $PolicyMeta.CurrentValue -Expected $Backup[$PolicyInfo.Name]
-          }
+          $isValid = Test-RegistryRestoreMatch -PolicyMeta $PolicyMeta -BackupValue $Backup[$PolicyInfo.Name]
           if (-not $isValid) {
             $Global:AnyPolicyNotValidated = $true
             Show-Warning -Message "[$GroupName] [$($PolicyInfo.Name)] La política no tiene el valor original. Reintentando..."
@@ -1174,7 +1222,7 @@ function Invoke-SecurityPolicy {
     [Parameter(Mandatory = $true)]
     [System.Collections.IDictionary]$Backup,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -1350,6 +1398,18 @@ function Invoke-SecurityPolicy {
         }
       }
     }
+    "RestorePending" {
+      $backupValue = $Backup[$PolicyInfo.Name]
+      $pending = -not (Test-PolicyValueEqual -Current $PolicyMeta.CurrentValue -Expected $backupValue)
+      if ($pending -and $null -eq $backupValue -and $PolicyMeta.Area -ne 'Privilege Rights') {
+        # secedit cannot remove a setting from the policy: an empty value is only meaningful for user rights
+        $reason = 'La política no tenía un valor definido originalmente y no se puede eliminar con secedit, por lo que se mantiene el valor actual.'
+        Show-Warning -Message "[$GroupName] [$($PolicyInfo.Name)] $reason"
+        Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending $true -Unavailable -Reason $reason
+        return
+      }
+      Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending $pending
+    }
     "Assert" {
       Invoke-SecurityPolicy -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $Backup -Action "Initialize"
       switch ($Global:Info.Action) {
@@ -1390,7 +1450,7 @@ function Invoke-ServicePolicy {
     [Parameter(Mandatory = $true)]
     [System.Collections.IDictionary]$Backup,
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert')]
+    [ValidateSet('Initialize', 'Test', 'Backup', 'Set', 'Restore', 'Assert', 'RestorePending')]
     [string]$Action
   )
 
@@ -1497,6 +1557,18 @@ function Invoke-ServicePolicy {
           }
         }
       }
+    }
+    "RestorePending" {
+      if ($null -eq $Backup[$PolicyInfo.Name]) {
+        $reason = 'La copia de respaldo no contiene un valor para este servicio, por lo que se mantiene el valor actual.'
+        Show-Warning -Message "[$GroupName] [$($PolicyInfo.Name)] $reason"
+        Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending $true -Unavailable -Reason $reason
+        return
+      }
+      $backupStart = ConvertTo-ServiceStartValue $Backup[$PolicyInfo.Name]
+      # An invalid start type is planned, so that the restore reports it
+      $pending = ($null -eq $backupStart) -or ((ConvertTo-ServiceStartValue $PolicyMeta.CurrentValue) -ne $backupStart)
+      Set-PolicyRestorePending -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Pending $pending
     }
     "Assert" {
       Invoke-ServicePolicy -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $Backup -Action "Initialize"

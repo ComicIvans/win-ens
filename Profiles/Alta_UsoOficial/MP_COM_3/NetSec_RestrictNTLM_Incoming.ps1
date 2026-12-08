@@ -9,6 +9,7 @@ $PolicyMeta = [PSCustomObject]@{
   Name             = 'NetSec_RestrictNTLM_Incoming'
   Description      = 'Seguridad de red: restringir NTLM: tráfico NTLM entrante'
   Type             = 'Registry'
+  EnsMeasure       = 'mp.com.3'
   Path             = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
   Property         = 'RestrictReceivingNTLMTraffic'
   ValueKind        = 'DWord'
