@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'vmictimesync'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'VirtualMachine'
 }

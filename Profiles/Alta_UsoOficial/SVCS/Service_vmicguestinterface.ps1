@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'vmicguestinterface'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'VirtualMachine'
 }

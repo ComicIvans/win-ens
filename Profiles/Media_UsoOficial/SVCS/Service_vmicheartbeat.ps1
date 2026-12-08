@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'vmicheartbeat'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'VirtualMachine'
 }

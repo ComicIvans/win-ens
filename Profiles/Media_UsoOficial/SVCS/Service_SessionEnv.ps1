@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'SessionEnv'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'RemoteDesktop'
 }

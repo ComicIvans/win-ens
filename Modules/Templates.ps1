@@ -12,6 +12,7 @@ $ConfigTemplate = [PSCustomObject]@{
   StopOnProfileError               = $true
   MaxValidationIterations          = 5
   RemoveUnknownPrivilegeSetEntries = $false
+  CreateRestorePoint               = $true
   ScriptsEnabled                   = [ordered]@{}
 }
 

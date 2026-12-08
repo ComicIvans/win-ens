@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'UmRdpService'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'RemoteDesktop'
 }

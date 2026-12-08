@@ -16,16 +16,33 @@ param(
     [Parameter()]
     [switch]$Quiet,
     [Parameter()]
-    [switch]$RepairPermissions
+    [switch]$RepairPermissions,
+    [Parameter()]
+    [switch]$WhatIf,
+    [Parameter()]
+    [switch]$Force
 )
 
 #Requires -Version 5.1
 
 # Exit codes:
 #   0 = execution completed (and, in Test, every policy complies)
-#   1 = error
-#   2 = Test completed, but some policies do not comply
-#   3 = Set/Restore completed with errors (only when StopOnProfileError is disabled)
+#   1 = error or cancelled
+#   2 = completed, but something is still pending: policies that do not comply (Test), changes that would be
+#       applied (-WhatIf) or manual actions that the tool did not perform (Set)
+#   3 = the action (Test, -WhatIf, Set or Restore) completed with errors (only when StopOnProfileError is disabled),
+#       or Restore completed but some policies could not be restored
+
+# -WhatIf simulates the application of a profile
+if ($WhatIf) {
+    if (-not $Action) {
+        $Action = 'Set'
+    }
+    elseif ($Action -ne 'Set') {
+        Write-Host "-WhatIf solo se puede usar para simular la aplicación de un perfil (-Action Set)." -ForegroundColor Red
+        exit 1
+    }
+}
 
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -43,6 +60,8 @@ if (!$currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adminis
     if ($ConfigFile -and $ConfigFile -ne "config.json") { $arguments += " -ConfigFile `"$ConfigFile`"" }
     if ($Quiet) { $arguments += " -Quiet" }
     if ($RepairPermissions) { $arguments += " -RepairPermissions" }
+    if ($WhatIf) { $arguments += " -WhatIf" }
+    if ($Force) { $arguments += " -Force" }
 
     # Wait for the elevated process so that its exit code can be returned to the caller
     try {
@@ -94,9 +113,15 @@ Import-Module "$PSScriptRoot\Modules\Templates.ps1"
 $Global:Info = [PSCustomObject]@{
     Timestamp = (Get-Date).ToString("yyyy-MM-dd_HH-mm-ss")
     MachineId = Get-ItemPropertyValue -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name "MachineGuid"
-    Action    = ''
-    Error     = ''
-    Profile   = $null       # Here we will store the reference to the Info object of the profile
+    Action         = ''
+    Error          = ''
+    Profile        = $null  # Here we will store the reference to the Info object of the profile
+    WhatIf         = [bool]$WhatIf
+    Force          = [bool]$Force
+    Interactive    = -not $Action
+    ManualActions  = @()    # Policies that the tool did not (or could not) adjust and need a manual action
+    PlannedChanges = 0      # Number of policies to change (Set) or to restore (Restore) in this execution
+    AppliedChanges = 0      # Number of policies whose original value was actually restored (Restore)
 }
 
 # Function to display message, pause and exit
@@ -174,16 +199,17 @@ function Exit-WithError {
             $backupFile.Close()
         }
         # If $backup it's empty, try to remove the file
-        if ($backup -and $backup.Count -eq 0 -and $backupFilePath) {
-            Remove-Item -Path $backupFilePath -ErrorAction SilentlyContinue
+        if ($backup -and $backup.Count -eq 0 -and $backupTargetPath) {
+            Remove-Item -LiteralPath $backupTargetPath -ErrorAction SilentlyContinue
         }
     }
-    # If exited while executing a profile, perform a cleanup
-    if ($ProfileInfo -and $ProfileInfo.Status -ne 'Completed') {
-        # If backup folder exists and it's empty, try to remove it
-        if ($Global:BackupFolderPath -and -not (Get-ChildItem -Path $Global:BackupFolderPath)) {
-            Remove-Item -Path $Global:BackupFolderPath -ErrorAction SilentlyContinue
+    # If exited while executing a profile, remove the backup folders that were created and hold no policy.
+    # The folder being restored is never touched
+    if ($ProfileInfo -and $ProfileInfo.Status -ne 'Completed' -and (Get-Command -Name Remove-EmptyBackupFolder -ErrorAction SilentlyContinue)) {
+        if ($Global:Info.Action -eq "Set") {
+            Remove-EmptyBackupFolder -FolderPath $Global:BackupFolderPath
         }
+        Remove-EmptyBackupFolder -FolderPath $Global:PreRestoreFolderPath
     }
     # Negative codes are internal markers: the process always exits with 1 on error
     Exit-WithPause $(if ($Code -lt 1) { 1 } else { $Code })
@@ -202,6 +228,17 @@ function Get-NonCompliantPolicyCount {
     return $count
 }
 
+# Function to show the policies that need a manual action
+function Show-ManualActions {
+    $actions = @($Global:Info.ManualActions | Where-Object { $_ })
+    if ($actions.Count -eq 0) { return }
+    Write-Host ""
+    Show-Warning "Acciones manuales pendientes ($($actions.Count)):"
+    foreach ($a in $actions) {
+        Show-Warning "  - [$($a.Group)] [$($a.Policy)] $($a.Reason)"
+    }
+}
+
 # Function to show the final result of a profile execution and exit with the matching exit code
 function Complete-Execution {
     param(
@@ -214,10 +251,32 @@ function Complete-Execution {
         Exit-WithError "[$ProfileName] El perfil no se ha ejecutado por completo." -Code -2
     }
 
+    $isWhatIf = $Global:Info.Action -eq "Set" -and $Global:Info.WhatIf
     $actionName = switch ($Global:Info.Action) {
-        "Set" { "Adecuación" }
+        "Set" { if ($isWhatIf) { "Simulación" } else { "Adecuación" } }
         "Restore" { "Restauración" }
         default { "Comprobación" }
+    }
+
+    Show-ManualActions
+    $manualCount = @($Global:Info.ManualActions | Where-Object { $_ }).Count
+
+    # Some settings (user rights, services, security options...) only take effect after a restart. A restore only
+    # needs it when some value was actually restored
+    $changed = switch ($Global:Info.Action) {
+        "Set" { -not $isWhatIf -and $Global:Info.PlannedChanges -gt 0 }
+        "Restore" { $Global:Info.AppliedChanges -gt 0 }
+        default { $false }
+    }
+    if ($changed) {
+        Write-Host ""
+        Show-Warning "Reinicia el equipo para que todos los cambios surtan efecto. Hasta entonces, una comprobación puede mostrar valores que todavía no se aplican."
+        try {
+            Set-PendingRestartMarker -Path $pendingRestartPath -ProfileName $ProfileName -Action $Global:Info.Action
+        }
+        catch {
+            Show-Warning "No se ha podido guardar el aviso de reinicio pendiente: $_" -NoConsole
+        }
     }
 
     if ($Global:Info.Error) {
@@ -225,11 +284,29 @@ function Complete-Execution {
         Exit-WithPause 3
     }
 
-    if ($Global:Info.Action -eq "Test") {
-        $nonCompliant = Get-NonCompliantPolicyCount
-        if ($nonCompliant -gt 0) {
-            Show-Warning "[$ProfileName] Comprobación completada: $nonCompliant política(s) no cumplen con el perfil."
-            Exit-WithPause 2
+    switch ($Global:Info.Action) {
+        "Test" {
+            $nonCompliant = Get-NonCompliantPolicyCount
+            if ($nonCompliant -gt 0) {
+                Show-Warning "[$ProfileName] Comprobación completada: $nonCompliant política(s) no cumplen con el perfil."
+                Exit-WithPause 2
+            }
+        }
+        "Restore" {
+            if ($manualCount -gt 0) {
+                Show-Warning "[$ProfileName] Restauración completada, pero $manualCount política(s) no se han podido restaurar."
+                Exit-WithPause 3
+            }
+        }
+        "Set" {
+            if ($isWhatIf -and ($Global:Info.PlannedChanges -gt 0 -or $manualCount -gt 0)) {
+                Show-Warning "[$ProfileName] Simulación completada: se ajustarían $($Global:Info.PlannedChanges) política(s). No se ha modificado nada."
+                Exit-WithPause 2
+            }
+            if ($manualCount -gt 0) {
+                Show-Warning "[$ProfileName] Adecuación completada, pero quedan $manualCount acción(es) manual(es) pendiente(s)."
+                Exit-WithPause 2
+            }
         }
     }
 
@@ -283,6 +360,9 @@ if (-not (Test-Path "$PSScriptRoot\Profiles")) {
 # Log directories
 $logsRoot = Join-Path $PSScriptRoot ".\Logs"
 $logsFolder = Join-Path $logsRoot $Global:Info.MachineId
+# Marker that records a Set/Restore that has not been followed by a restart yet
+$pendingRestartPath = Join-Path $logsFolder "pending-restart.json"
+$Global:PendingRestartPath = $pendingRestartPath
 
 try {
     if (-not (Test-Path $logsRoot)) { New-Item -Path $logsRoot   -ItemType Directory | Out-Null }
@@ -346,11 +426,12 @@ function Show-ActionMenu {
     Write-Host ""
     Write-Host "Acciones disponibles:" -ForegroundColor Yellow
     Write-Host "1) Comprobar el estado" -ForegroundColor DarkCyan
-    Write-Host "2) Aplicar un perfil" -ForegroundColor DarkCyan
-    Write-Host "3) Restaurar copia" -ForegroundColor DarkCyan
-    Write-Host "4) Ver configuración" -ForegroundColor DarkCyan
-    Write-Host "5) Recargar configuración" -ForegroundColor DarkCyan
-    Write-Host "6) Salir" -ForegroundColor DarkCyan
+    Write-Host "2) Simular la aplicación de un perfil (no modifica nada)" -ForegroundColor DarkCyan
+    Write-Host "3) Aplicar un perfil" -ForegroundColor DarkCyan
+    Write-Host "4) Restaurar copia" -ForegroundColor DarkCyan
+    Write-Host "5) Ver configuración" -ForegroundColor DarkCyan
+    Write-Host "6) Recargar configuración" -ForegroundColor DarkCyan
+    Write-Host "7) Salir" -ForegroundColor DarkCyan
     Write-Host ""
     return Read-Host -Prompt "Introduce la opción"
 }
@@ -388,9 +469,11 @@ function Select-ExecuteProfile {
         $profileName = $selectedProfile.Name
     }
 
-    if ($Global:Info.Action -eq "Set" -and -not (Confirm-Execution "Se va a aplicar el perfil '$profileName' a este equipo. Antes de modificar la configuración se creará una copia de seguridad.")) {
-        Write-Host "Operación cancelada."
-        return
+    if ($Global:Info.Action -eq "Test") {
+        $pendingRestart = Get-PendingRestartMarker -Path $pendingRestartPath
+        if ($pendingRestart) {
+            Show-Warning "El equipo no se ha reiniciado desde la última vez que se aplicó o restauró un perfil ($($pendingRestart.ProfileName), $($pendingRestart.TimeUtc.ToLocalTime().ToString('g'))). Algunos resultados pueden no reflejar todavía esos cambios."
+        }
     }
 
     if ($Global:Info.Action -eq "Test" -and $Global:Config.SaveResultsAsCSV) {
@@ -406,29 +489,46 @@ function Select-ExecuteProfile {
         }
     }
     elseif ($Global:Info.Action -eq "Set") {
-        $backupFolderName = "$($Global:Info.Timestamp)`_$profileName"
-        $Global:BackupFolderPath = Join-Path $backupsFolder $backupFolderName
-        New-Item -Path $Global:BackupFolderPath -ItemType Directory | Out-Null
+        # The folder is created only when there is something to back up. A simulation does not create anything
+        $Global:BackupFolderPath = if ($Global:Info.WhatIf) { $null } else { Join-Path $backupsFolder "$($Global:Info.Timestamp)`_$profileName" }
     }
 
     Invoke-Profile -ProfileName $profileName
 
+    if ($Global:Info.Profile -and $Global:Info.Profile.Status -eq 'Cancelled') {
+        Clear-CancelledExecution
+        return
+    }
+
     Complete-Execution -ProfileName $profileName
+}
+
+# Function to forget a cancelled profile execution, so that the next action of the menu starts clean
+function Clear-CancelledExecution {
+    Write-Host "Operación cancelada."
+    $Global:Info.Profile = $null
+    $Global:Info.Error = ''
+    Save-GlobalInfo
 }
 
 # Function to restore a backup
 function Restore-Backup {
-    $backupFolders = Get-ChildItem $backupsFolder -Directory | Sort-Object -Descending
-    if (-not $backupFolders) {
+    $backups = @(Get-BackupList -BackupsFolder $backupsFolder)
+    if ($backups.Count -eq 0) {
         Exit-WithError "No hay copias de seguridad disponibles para este equipo."
     }
 
     # If backup is already set, skip selection
     if ($Action -eq "RestoreLast") {
-        $selectedBackup = $backupFolders[0]
+        # The newest copy taken when applying a profile: copies taken before a restore are skipped, so that
+        # the last application is undone instead of restoring an already adjusted state
+        $selectedBackup = Get-LatestApplyBackup -BackupsFolder $backupsFolder
+        if (-not $selectedBackup) {
+            Exit-WithError "No hay ninguna copia de una aplicación de perfil con políticas que restaurar."
+        }
     }
     elseif ($BackupName) {
-        $selectedBackup = $backupFolders | Where-Object { $_.Name -eq $BackupName }
+        $selectedBackup = $backups | Where-Object { $_.Name -eq $BackupName } | Select-Object -First 1
         if (-not $selectedBackup) {
             Exit-WithError "Copia de seguridad no encontrada: $BackupName"
         }
@@ -436,34 +536,62 @@ function Restore-Backup {
     else {
         Write-Host "`nCopias disponibles para este equipo:"
         Write-Host ""
-        for ($i = 0; $i -lt $backupFolders.Count; $i++) {
-            Write-Host ("{0}) {1}" -f ($i + 1), $backupFolders[$i].Name) -ForegroundColor DarkCyan
+        for ($i = 0; $i -lt $backups.Count; $i++) {
+            $b = $backups[$i]
+            $labels = @("$($b.PolicyCount) política(s)")
+            if ($b.Kind -eq 'PreRestore') { $labels += "estado anterior a una restauración" }
+            if ($b.Complete -eq $false) { $labels += "incompleta" }
+            if ($b.MetadataError) { $labels += "metadatos no válidos" }
+            elseif (-not $b.HasMetadata) { $labels += "formato anterior" }
+            Write-Host ("{0}) {1} ({2})" -f ($i + 1), $b.Name, ($labels -join ', ')) -ForegroundColor DarkCyan
         }
         Write-Host ""
-        $selIndex = Read-MenuIndex -Prompt "Selecciona la copia a restaurar" -Count $backupFolders.Count
+        $selIndex = Read-MenuIndex -Prompt "Selecciona la copia a restaurar" -Count $backups.Count
         if ($null -eq $selIndex) {
             return
         }
 
-        $selectedBackup = $backupFolders[$selIndex]
+        $selectedBackup = $backups[$selIndex]
     }
 
-    if ($selectedBackup.Name -match '^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_(.+)$') {
-        $profileName = $Matches[1]
-    }
-    else {
-        Exit-WithError "Nombre de carpeta de copia de seguridad no soportado: '$($selectedBackup.Name)'"
+    $profileName = $selectedBackup.ProfileName
+    if (-not $profileName) {
+        Exit-WithError "No se ha podido determinar el perfil de la copia de seguridad '$($selectedBackup.Name)'."
     }
 
-    if (-not (Confirm-Execution "Se va a restaurar en este equipo la copia '$($selectedBackup.Name)' (perfil '$profileName').")) {
+    # Integrity check. A copy with errors is only restored if the user confirms it in an interactive execution
+    $integrity = Test-BackupIntegrity -FolderPath $selectedBackup.FullName
+    foreach ($warning in $integrity.Warnings) {
+        Show-Warning "[$($selectedBackup.Name)] $warning"
+    }
+    if ($integrity.Errors.Count -gt 0) {
+        foreach ($problem in $integrity.Errors) {
+            Show-Error "[$($selectedBackup.Name)] $problem"
+        }
+        if (-not $Global:Info.Interactive) {
+            Exit-WithError "La copia de seguridad '$($selectedBackup.Name)' no ha superado la comprobación de integridad, por lo que no se restaurará."
+        }
+        if (-not (Confirm-Execution "La copia de seguridad no ha superado la comprobación de integridad. Restaurarla puede aplicar valores que no proceden de este equipo o que han sido modificados.")) {
+            Write-Host "Operación cancelada."
+            return
+        }
+    }
+
+    if (-not (Confirm-Execution "Se va a restaurar en este equipo la copia '$($selectedBackup.Name)' (perfil '$profileName', $($selectedBackup.PolicyCount) política(s)). Antes se guardará una copia del estado actual.")) {
         Write-Host "Operación cancelada."
         return
     }
 
     $Global:BackupFolderPath = $selectedBackup.FullName
+    $Global:PreRestoreFolderPath = Join-Path $backupsFolder "$($Global:Info.Timestamp)`_$profileName"
     Show-Info -Message "Restaurando copia de seguridad: $($Global:BackupFolderPath)" -NoConsole
 
     Invoke-Profile -ProfileName $profileName
+
+    if ($Global:Info.Profile -and $Global:Info.Profile.Status -eq 'Cancelled') {
+        Clear-CancelledExecution
+        return
+    }
 
     Complete-Execution -ProfileName $profileName
 }
@@ -488,29 +616,37 @@ do {
         "1" {
             $Global:Info.Action = "Test"
             Save-GlobalInfo
-            Select-ExecuteProfile 
+            Select-ExecuteProfile
         }
         "2" {
             $Global:Info.Action = "Set"
+            $Global:Info.WhatIf = $true
             Save-GlobalInfo
-            Select-ExecuteProfile 
+            Select-ExecuteProfile
+            $Global:Info.WhatIf = $false
         }
         "3" {
+            $Global:Info.Action = "Set"
+            $Global:Info.WhatIf = $false
+            Save-GlobalInfo
+            Select-ExecuteProfile
+        }
+        "4" {
             $Global:Info.Action = "Restore"
             Save-GlobalInfo
             Restore-Backup
         }
-        "4" {
+        "5" {
             $Global:Info.Action = "Config"
             Save-GlobalInfo
             Show-Config -ConfigFile $ConfigFile
         }
-        "5" {
+        "6" {
             $Global:Info.Action = "Config"
             Save-GlobalInfo
             Initialize-Configuration -ConfigFile $ConfigFile
         }
-        "6" { Exit-WithPause }
+        "7" { Exit-WithPause }
         default {
             Write-Host "Acción no válida. Intenta de nuevo."
         }

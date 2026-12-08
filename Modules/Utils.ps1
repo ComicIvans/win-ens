@@ -68,6 +68,33 @@ function Save-Backup {
   }
 }
 
+# Records a policy that the tool cannot (or must not) adjust and needs a manual action. These policies are not
+# retried by the validation loop and are listed at the end of the execution
+function Add-ManualAction {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$GroupName,
+    [Parameter(Mandatory = $true)]
+    [string]$PolicyName,
+    [Parameter(Mandatory = $true)]
+    [string]$Reason
+  )
+
+  $existing = @($Global:Info.ManualActions | Where-Object { $_.Group -eq $GroupName -and $_.Policy -eq $PolicyName })
+  if ($existing.Count -gt 0) {
+    $existing[0].Reason = $Reason
+  }
+  else {
+    $Global:Info.ManualActions = @($Global:Info.ManualActions | Where-Object { $_ }) + @([PSCustomObject]@{ Group = $GroupName; Policy = $PolicyName; Reason = $Reason })
+  }
+  Save-GlobalInfo
+}
+
+# Returns the number of errors recorded in this execution
+function Get-ExecutionErrorCount {
+  return @($Global:Info.Error | Where-Object { $_ }).Count
+}
+
 # Function to test the structure of an object against a template. This does not validate objects inside arrays
 Function Test-ObjectStructure {
   param(

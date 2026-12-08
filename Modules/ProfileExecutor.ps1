@@ -5,9 +5,177 @@
 
 Import-Module "$PSScriptRoot\PolicyExecutor.ps1"
 Import-Module "$PSScriptRoot\Manifest.ps1"
+Import-Module "$PSScriptRoot\BackupStore.ps1"
+Import-Module "$PSScriptRoot\SafeOperation.ps1"
 
 $Global:GroupMetaStore = [ordered]@{}
 $Global:PolicyMetaStore = [ordered]@{}
+
+# Returns the number of policies planned to change (Set) or to be restored (Restore) in the given groups
+function Get-PlannedPolicyCount {
+  param(
+    [Parameter()]
+    [object[]]$Groups = @()
+  )
+  $count = 0
+  foreach ($g in $Groups) {
+    $planned = $Global:GroupMetaStore[$g.Name].Planned
+    if ($planned) { $count += $planned.Count }
+  }
+  return $count
+}
+
+# Asks the user to confirm. Non-interactive executions do not ask
+function Confirm-ProfileStep {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Message
+  )
+  if (-not $Global:Info.Interactive) { return $true }
+  if (Get-Command -Name Confirm-Execution -ErrorAction SilentlyContinue) {
+    return (Confirm-Execution -Message $Message)
+  }
+  return $true
+}
+
+# Excludes from the plan the policies that could cut off the remote access of this session or the integration of this
+# virtual machine with its hypervisor. Policies are tagged with AccessRisk = 'RemoteDesktop' or 'VirtualMachine'.
+# Interactive executions ask; non-interactive ones exclude them unless -Force is used. Returns 'Continue' or 'Cancel'
+function Resolve-AccessRiskPolicies {
+  param(
+    [Parameter()]
+    [object[]]$Groups = @()
+  )
+
+  $risky = @(foreach ($g in $Groups) {
+      $planned = $Global:GroupMetaStore[$g.Name].Planned
+      foreach ($name in @($planned.Keys)) {
+        $policyMeta = $Global:PolicyMetaStore[$g.Name][$name]
+        if ($policyMeta.AccessRisk) {
+          [PSCustomObject]@{ Group = $g.Name; Name = $name; Risk = "$($policyMeta.AccessRisk)"; Description = $policyMeta.Description }
+        }
+      }
+    })
+  if ($risky.Count -eq 0) { return 'Continue' }
+
+  $remoteSession = ($risky.Risk -contains 'RemoteDesktop') -and (Test-RemoteDesktopSession)
+  $platform = if ($risky.Risk -contains 'VirtualMachine') { Get-VirtualizationPlatform } else { $null }
+  $affected = @($risky | Where-Object { ($_.Risk -eq 'RemoteDesktop' -and $remoteSession) -or ($_.Risk -eq 'VirtualMachine' -and $platform) })
+  if ($affected.Count -eq 0) { return 'Continue' }
+
+  Write-Host ""
+  if ($remoteSession) {
+    Show-Warning "Se está ejecutando en una sesión de Escritorio remoto y el perfil deshabilita o bloquea el Escritorio remoto. La sesión actual normalmente se mantiene, pero no podrás volver a conectarte tras desconectarte o reiniciar."
+  }
+  if ($platform) {
+    Show-Warning "Este equipo es una máquina virtual ($platform) y el perfil deshabilita los servicios de integración con el hipervisor (apagado ordenado, sincronización horaria, intercambio de datos, copias de seguridad del host...)."
+  }
+  Show-Warning "Políticas afectadas:"
+  foreach ($p in $affected) {
+    Show-Warning "  - [$($p.Group)] [$($p.Name)] $($p.Description)"
+  }
+
+  $decision = 'Exclude'
+  if ($Global:Info.Force) {
+    $decision = 'Apply'
+  }
+  elseif ($Global:Info.Interactive -and -not $Global:Info.WhatIf) {
+    Write-Host ""
+    Write-Host "1) Excluir estas políticas de esta ejecución (recomendado)" -ForegroundColor DarkCyan
+    Write-Host "2) Aplicarlas igualmente" -ForegroundColor DarkCyan
+    Write-Host "3) Cancelar" -ForegroundColor DarkCyan
+    while ($true) {
+      $answer = "$(Read-Host -Prompt 'Elige una opción (1-3)')".Trim()
+      if ($answer -eq '1') { $decision = 'Exclude'; break }
+      if ($answer -eq '2') { $decision = 'Apply'; break }
+      if ($answer -eq '3') { return 'Cancel' }
+      Write-Host "Selección no válida." -ForegroundColor Yellow
+    }
+  }
+
+  if ($decision -eq 'Apply') {
+    Show-Warning "Se aplicarán también las políticas que pueden cortar el acceso remoto o la integración con el hipervisor."
+    return 'Continue'
+  }
+
+  foreach ($p in $affected) {
+    [void]$Global:GroupMetaStore[$p.Group].Planned.Remove($p.Name)
+    $reason = if ($p.Risk -eq 'RemoteDesktop') {
+      "No se ha aplicado para no perder el acceso por Escritorio remoto. Aplícala desde la consola local o ejecuta de nuevo con -Force."
+    }
+    else {
+      "No se ha aplicado para no romper la integración de la máquina virtual con el hipervisor. Aplícala si el entorno lo permite ejecutando de nuevo con -Force."
+    }
+    Add-ManualAction -GroupName $p.Group -PolicyName $p.Name -Reason $reason
+  }
+  Show-Warning "Se han excluido $($affected.Count) política(s) de esta ejecución. Al final se mostrarán como pendientes."
+  return 'Continue'
+}
+
+# Shows the policies that are going to change, reusing each policy's Test action
+function Show-PlannedChanges {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$ProfileName,
+    [Parameter(Mandatory = $true)]
+    [string]$ProfilePath,
+    [Parameter()]
+    [object[]]$Groups = @()
+  )
+
+  Show-Header3Lines "CAMBIOS PREVISTOS"
+  $count = Get-PlannedPolicyCount -Groups $Groups
+  if ($count -eq 0) {
+    if (@($Global:Info.ManualActions | Where-Object { $_ }).Count -gt 0) {
+      Show-Info "[$ProfileName] No hay cambios que la herramienta pueda aplicar. Al final se mostrarán las acciones manuales pendientes."
+    }
+    else {
+      Show-Success "[$ProfileName] El equipo ya cumple con el perfil: no hay cambios que aplicar."
+    }
+    return
+  }
+  foreach ($g in $Groups) {
+    Invoke-Group -ProfileName $ProfileName -ProfilePath $ProfilePath -GroupName $g.Name -GroupMeta $Global:GroupMetaStore[$g.Name] -Manifest $g -Action "Test"
+  }
+  Write-Host ""
+  Show-Info "[$ProfileName] Se ajustarán $count política(s): se aplicará el valor de la columna 'Expected' en lugar del de 'Current'."
+}
+
+# Creates a backup folder with its metadata and runs the Backup action of every group. Returns the metadata object
+function Invoke-BackupPhase {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$ProfileName,
+    [Parameter(Mandatory = $true)]
+    [string]$ProfilePath,
+    [Parameter()]
+    [object[]]$Groups = @(),
+    [Parameter(Mandatory = $true)]
+    [string]$FolderPath,
+    [Parameter(Mandatory = $true)]
+    [System.Collections.IDictionary]$Metadata
+  )
+
+  New-Item -Path $FolderPath -ItemType Directory -Force | Out-Null
+  Save-BackupMetadata -FolderPath $FolderPath -Metadata $Metadata
+
+  foreach ($g in $Groups) {
+    $groupName = $g.Name
+    try {
+      Show-Info -Message "[$GroupName] Realizando copia de respaldo..."
+      Invoke-Group -ProfileName $ProfileName -ProfilePath $ProfilePath -GroupName $groupName -GroupMeta $Global:GroupMetaStore[$groupName] -Manifest $g -Action "Backup"
+    }
+    catch {
+      $Global:GroupMetaStore[$groupName].GroupInfo.Status = 'Aborted'
+      Save-GlobalInfo
+      Exit-WithError "[$ProfileName] Ha ocurrido un problema realizando la copia de respaldo del grupo '$groupName': $_"
+      continue
+    }
+    Show-Success -Message "[$GroupName] Copia de respaldo realizada." -NoConsole
+  }
+
+  Complete-BackupMetadata -FolderPath $FolderPath -Metadata $Metadata -GroupOrder @($Groups | ForEach-Object { $_.Name })
+}
 
 # Function to execute a profile
 function Invoke-Profile {
@@ -16,12 +184,31 @@ function Invoke-Profile {
     [string]$ProfileName
   )
 
-  # Discard any security policy export cached by a previous run
+  # Reset the state of any previous run in this session (the interactive menu can run several actions)
   $Global:SecpolLines = $null
+  $Global:GroupMetaStore = [ordered]@{}
+  $Global:PolicyMetaStore = [ordered]@{}
+  $Global:Info.Profile = $null
+  $Global:Info.Error = ''
+  $Global:Info.ManualActions = @()
+  $Global:Info.PlannedChanges = 0
+  $Global:Info | Add-Member -NotePropertyName AppliedChanges -NotePropertyValue 0 -Force
+
+  # User hives left mounted by an interrupted execution
+  try {
+    Clear-StaleUserHiveMount
+  }
+  catch {
+    Show-Warning "No se han podido revisar los registros de usuario montados: $_" -NoConsole
+  }
+
+  $isSet =$Global:Info.Action -eq "Set"
+  $isRestore = $Global:Info.Action -eq "Restore"
+  $isWhatIf = $isSet -and [bool]$Global:Info.WhatIf
 
   # Load the profile's info object
   $profilePath = Join-Path $PSScriptRoot "..\Profiles\$ProfileName"
-  if (-Not (Test-Path $profilePath)) {
+  if (-not (Test-SafeName $ProfileName) -or -not (Test-Path -LiteralPath $profilePath -PathType Container)) {
     Exit-WithError "[$ProfileName] No se encontró la carpeta del perfil."
     return
   }
@@ -33,8 +220,8 @@ function Invoke-Profile {
     Groups = @()  # Will contain references to Info objects of each group
   }
 
-  # Check if profile is enabled
-  if (-not $Global:Config.ScriptsEnabled[$ProfileName]) {
+  # Check if profile is enabled. A restore does not depend on the current configuration
+  if (-not $isRestore -and -not $Global:Config.ScriptsEnabled[$ProfileName]) {
     $ProfileInfo.Status = 'Skipped'
     Show-Info -Message "[$ProfileName] Perfil no presente en la configuración. Saltando ejecución."
     Save-GlobalInfo
@@ -46,28 +233,49 @@ function Invoke-Profile {
   Save-GlobalInfo
 
   # Header
-  Show-Header3Lines "PERFIL $($ProfileName.Replace('_', ' ').ToUpper())"
+  $headerSuffix = if ($isWhatIf) { " (SIMULACIÓN)" } else { "" }
+  Show-Header3Lines "PERFIL $($ProfileName.Replace('_', ' ').ToUpper())$headerSuffix"
   Show-Info -Message "[$ProfileName] Ejecutando la acción '$($Global:Info.Action)'." -NoConsole
 
-  # Load manifest and execute groups in its order
+  # Groups and policies to execute: the profile manifest, or the content of the backup for a restore
   $profileManifest = Get-ProfileManifest -ProfileName $ProfileName
+  if ($isRestore) {
+    try {
+      $groups = @(Get-RestorePlan -FolderPath $Global:BackupFolderPath -Manifest $profileManifest)
+    }
+    catch {
+      Exit-WithError "[$ProfileName] No se ha podido leer la copia de seguridad: $_" -Code -2
+      return
+    }
+  }
+  else {
+    $groups = @(if ($profileManifest -and $profileManifest.Groups) { $profileManifest.Groups })
+  }
 
-  if (-not $profileManifest -or -not $profileManifest.Groups -or $profileManifest.Groups.Count -eq 0) {
-    Show-Warning "[$ProfileName] No se encontraron grupos en el manifest del perfil. No se ejecutará ninguna acción."
+  if ($groups.Count -eq 0) {
+    if ($isRestore) {
+      Show-Warning "[$ProfileName] La copia de seguridad no contiene ninguna política. No se ejecutará ninguna acción."
+    }
+    else {
+      Show-Warning "[$ProfileName] No se encontraron grupos en el manifest del perfil. No se ejecutará ninguna acción."
+    }
   }
   else {
     # First iteration: Initialize all groups and policies
-    foreach ($g in $profileManifest.Groups) {
+    foreach ($g in $groups) {
       $groupName = $g.Name
       try {
         Show-Info -Message "[$GroupName] Inicializando grupo..."
         $Global:GroupMetaStore[$groupName] = [PSCustomObject]@{
-          Name           = $groupName
-          ShouldExecute  = $true
-          Initialized    = $false
-          BackupFilePath = $null
-          Backup         = $null
-          GroupInfo      = [PSCustomObject]@{
+          Name               = $groupName
+          ShouldExecute      = $true
+          Initialized        = $false
+          BackupFilePath     = $null
+          Backup             = $null
+          Planned            = $null   # Policies to change (Set) or restore (Restore) in this execution
+          PreRestoreFilePath = $null
+          PreRestoreBackup   = $null
+          GroupInfo          = [PSCustomObject]@{
             Name     = $GroupName
             Status   = 'Pending'
             Policies = @()  # Here we will store references to the Info objects of each policy
@@ -86,26 +294,155 @@ function Invoke-Profile {
     }
 
     # Filter groups that should be executed and have been initialized
-    $ExecutableGroups = $profileManifest.Groups | Where-Object {
-      $groupName = $_.Name
-      $Global:GroupMetaStore[$groupName].ShouldExecute -and $Global:GroupMetaStore[$groupName].Initialized
-    }
+    $ExecutableGroups = @($groups | Where-Object {
+        $groupName = $_.Name
+        $Global:GroupMetaStore[$groupName].ShouldExecute -and $Global:GroupMetaStore[$groupName].Initialized
+      })
 
-    # Second iteration: Backup if action is "Set"
-    if ($Global:Info.Action -eq "Set") {
+    if ($isSet) {
+      # Plan: only the policies that do not comply are changed (and backed up)
       foreach ($g in $ExecutableGroups) {
-        $groupName = $g.Name
+        $planned = [ordered]@{}
+        foreach ($name in $Global:PolicyMetaStore[$g.Name].Keys) {
+          $policyMeta = $Global:PolicyMetaStore[$g.Name][$name]
+          if (-not $policyMeta.Initialized -or $policyMeta.IsValid) { continue }
+          if ($policyMeta.ManualActionOnly) {
+            # The tool cannot change anything for this policy: it is reported as a manual action and it is not
+            # counted as a change (no backup, restore point or restart notice for it)
+            Add-ManualAction -GroupName $g.Name -PolicyName $name -Reason "$($policyMeta.ManualActionReason)"
+            continue
+          }
+          $planned[$name] = $true
+        }
+        $Global:GroupMetaStore[$g.Name].Planned = $planned
+      }
+
+      if ((Resolve-AccessRiskPolicies -Groups $ExecutableGroups) -eq 'Cancel') {
+        $ProfileInfo.Status = 'Cancelled'
+        Save-GlobalInfo
+        return
+      }
+
+      $ExecutableGroups = @($ExecutableGroups | Where-Object { $Global:GroupMetaStore[$_.Name].Planned.Count -gt 0 })
+      $Global:Info.PlannedChanges = Get-PlannedPolicyCount -Groups $ExecutableGroups
+      Save-GlobalInfo
+
+      Show-PlannedChanges -ProfileName $ProfileName -ProfilePath $profilePath -Groups $ExecutableGroups
+
+      if ($isWhatIf -or $Global:Info.PlannedChanges -eq 0) {
+        if ($isWhatIf) {
+          Show-Info "[$ProfileName] Simulación: no se ha modificado nada en el equipo."
+        }
+        $ProfileInfo.Status = 'Completed'
+        Save-GlobalInfo
+        return
+      }
+
+      if (-not (Confirm-ProfileStep "Se van a aplicar $($Global:Info.PlannedChanges) cambio(s) del perfil '$ProfileName' en este equipo. Antes se creará una copia de seguridad de los valores actuales$(if ($Global:Config.CreateRestorePoint) { ' y un punto de restauración del sistema' }).")) {
+        $ProfileInfo.Status = 'Cancelled'
+        Save-GlobalInfo
+        return
+      }
+
+      # System restore point, as a last resort if the tool itself cannot restore the computer
+      if ($Global:Config.CreateRestorePoint) {
+        Show-Info "[$ProfileName] Creando un punto de restauración del sistema..."
+        $restorePoint = New-SystemRestorePoint -Description "WIN-ENS: antes de aplicar el perfil $ProfileName"
+        if ($restorePoint.Created) {
+          Show-Success "[$ProfileName] $($restorePoint.Message)"
+        }
+        else {
+          Show-Warning "[$ProfileName] No hay un punto de restauración nuevo. $($restorePoint.Message) La copia de seguridad de la herramienta se creará igualmente."
+          if (-not (Confirm-ProfileStep "¿Continuar sin un punto de restauración nuevo?")) {
+            $ProfileInfo.Status = 'Cancelled'
+            Save-GlobalInfo
+            return
+          }
+        }
+      }
+
+      # Second iteration: Backup of the policies that are going to change
+      if (-not $Global:BackupFolderPath) {
+        Exit-WithError "[$ProfileName] No se ha definido la carpeta de la copia de seguridad." -Code -2
+        return
+      }
+      try {
+        Invoke-BackupPhase -ProfileName $ProfileName -ProfilePath $profilePath -Groups $ExecutableGroups -FolderPath $Global:BackupFolderPath `
+          -Metadata (New-BackupMetadata -Kind Set -ProfileName $ProfileName)
+      }
+      catch {
+        Exit-WithError "[$ProfileName] No se ha podido crear la copia de seguridad: $_" -Code -2
+        return
+      }
+      Remove-EmptyBackupFolder -FolderPath $Global:BackupFolderPath
+    }
+    elseif ($isRestore) {
+      # Plan: every policy loaded from the backup is restored
+      foreach ($g in $ExecutableGroups) {
+        $planned = [ordered]@{}
+        foreach ($name in $Global:PolicyMetaStore[$g.Name].Keys) { $planned[$name] = $true }
+        $Global:GroupMetaStore[$g.Name].Planned = $planned
+      }
+
+      # A copy taken before a restore holds hardened values: restoring it applies the profile again, so the same
+      # remote access and virtual machine checks of a Set are needed. They are skipped only when the metadata proves
+      # that the copy was taken when applying the profile; copies without valid metadata are checked too
+      $sourceKind = $null
+      try {
+        $sourceMetadata = Read-BackupMetadata -FolderPath $Global:BackupFolderPath
+        if ($sourceMetadata -and $sourceMetadata.Kind) { $sourceKind = "$($sourceMetadata.Kind)" }
+      }
+      catch {
+        Show-Warning "[$ProfileName] No se han podido leer los metadatos de la copia: $_"
+      }
+      if ($sourceKind -ne 'Set' -and (Resolve-AccessRiskPolicies -Groups $ExecutableGroups) -eq 'Cancel') {
+        $ProfileInfo.Status = 'Cancelled'
+        Save-GlobalInfo
+        return
+      }
+
+      $ExecutableGroups = @($ExecutableGroups | Where-Object { $Global:GroupMetaStore[$_.Name].Planned.Count -gt 0 })
+      $Global:Info.PlannedChanges = Get-PlannedPolicyCount -Groups $ExecutableGroups
+      Save-GlobalInfo
+
+      # Copy of the current state before restoring, so that the restore itself can be undone. Nothing is restored without it
+      if ($ExecutableGroups.Count -gt 0) {
+        if (-not $Global:PreRestoreFolderPath) {
+          Exit-WithError "[$ProfileName] No se ha definido la carpeta para la copia del estado actual." -Code -2
+          return
+        }
+        $errorsBefore = Get-ExecutionErrorCount
         try {
-          Show-Info -Message "[$GroupName] Realizando copia de respaldo..."
-          Invoke-Group -ProfileName $ProfileName -ProfilePath $profilePath -GroupName $groupName -GroupMeta $Global:GroupMetaStore[$groupName] -Manifest $g -Action "Backup"
+          Invoke-BackupPhase -ProfileName $ProfileName -ProfilePath $profilePath -Groups $ExecutableGroups -FolderPath $Global:PreRestoreFolderPath `
+            -Metadata (New-BackupMetadata -Kind PreRestore -ProfileName $ProfileName -SourceBackup (Split-Path -Path $Global:BackupFolderPath -Leaf))
         }
         catch {
-          $Global:GroupMetaStore[$groupName].GroupInfo.Status = 'Aborted'
-          Save-GlobalInfo
-          Exit-WithError "[$ProfileName] Ha ocurrido un problema realizando la copia de respaldo del grupo '$groupName': $_"
-          continue
+          Exit-WithError "[$ProfileName] No se ha podido guardar una copia del estado actual, por lo que no se restaurará nada: $_" -Code -2
+          return
         }
-        Show-Success -Message "[$GroupName] Copia de respaldo realizada." -NoConsole
+        if ((Get-ExecutionErrorCount) -gt $errorsBefore) {
+          Exit-WithError "[$ProfileName] La copia del estado actual no se ha completado, por lo que no se restaurará nada." -Code -2
+          return
+        }
+        Remove-EmptyBackupFolder -FolderPath $Global:PreRestoreFolderPath
+        Show-Info "[$ProfileName] Copia del estado actual guardada en '$(Split-Path -Path $Global:PreRestoreFolderPath -Leaf)'."
+      }
+    }
+
+    # The restart notice is saved before changing anything, so that it survives an interrupted execution. The previous
+    # notice is kept, to put it back if a restore ends up changing nothing (every value already was the original one)
+    $markerWritten = $false
+    $previousMarker = $null
+    if (($isSet -or $isRestore) -and $Global:Info.PlannedChanges -gt 0 -and $Global:PendingRestartPath) {
+      try {
+        if (Test-Path -LiteralPath $Global:PendingRestartPath -PathType Leaf) {
+          $previousMarker = [System.IO.File]::ReadAllText($Global:PendingRestartPath)
+        }
+        $markerWritten = $true
+        Set-PendingRestartMarker -Path $Global:PendingRestartPath -ProfileName $ProfileName -Action $Global:Info.Action
+      }
+      catch {
+        Show-Warning "[$ProfileName] No se ha podido guardar el aviso de reinicio pendiente: $_" -NoConsole
       }
     }
 
@@ -128,7 +465,7 @@ function Invoke-Profile {
     }
 
     # Fourth to n iterations: Validate "Set" or "Restore" results
-    if (($Global:Info.Action -eq "Set" -or $Global:Info.Action -eq "Restore") -and $Global:Config.MaxValidationIterations -gt 0) {
+    if (($isSet -or $isRestore) -and $ExecutableGroups.Count -gt 0 -and $Global:Config.MaxValidationIterations -gt 0) {
       Show-Header1Line "Validación de la acción"
       $loopCount = 0
       do {
@@ -161,14 +498,23 @@ function Invoke-Profile {
             Exit-WithError -Message "[$ProfileName] Se ha alcanzado el número máximo de iteraciones para validar ejecución del grupo, por lo que puede que haya políticas que no se hayan restaurado."
           }
         }
-        return
+        # When errors are not fatal, the profile is still completed: the error is reported at the end (exit code 3)
       }
     }
-  }
 
-  # If backup folder exists and it's empty, remove it
-  if ($Global:BackupFolderPath -and -not (Get-ChildItem -Path $Global:BackupFolderPath)) {
-    Remove-Item -Path $Global:BackupFolderPath -ErrorAction SilentlyContinue
+    if ($isRestore -and $markerWritten -and $Global:Info.AppliedChanges -eq 0) {
+      try {
+        if ($null -ne $previousMarker) {
+          [System.IO.File]::WriteAllText($Global:PendingRestartPath, $previousMarker, [System.Text.UTF8Encoding]::new($false))
+        }
+        else {
+          Remove-Item -LiteralPath $Global:PendingRestartPath -Force -ErrorAction Stop
+        }
+      }
+      catch {
+        Show-Warning "[$ProfileName] No se ha podido retirar el aviso de reinicio pendiente: $_" -NoConsole
+      }
+    }
   }
 
   # Save the profile status as completed
@@ -207,15 +553,26 @@ function Invoke-Group {
   switch ($Action) {
     "Initialize" {
       $groupPath = Join-Path $ProfilePath "$GroupName"
-      if (-Not (Test-Path $groupPath)) {
+      if (-not (Test-SafeName $GroupName) -or -not (Test-Path -LiteralPath $groupPath -PathType Container)) {
+        if ($Global:Info.Action -eq "Restore") {
+          # The group is in the backup but no longer in the profile: report its policies instead of ignoring them
+          foreach ($policyName in @($Manifest.Policies)) {
+            Add-ManualAction -GroupName $GroupName -PolicyName "$policyName" -Reason "El grupo ya no existe en el perfil, por lo que la política no se puede restaurar."
+          }
+          Show-Warning "[$GroupName] El grupo ya no existe en el perfil, por lo que sus políticas no se pueden restaurar."
+          $GroupMeta.GroupInfo.Status = 'Skipped'
+          $GroupMeta.ShouldExecute = $false
+          Save-GlobalInfo
+          return
+        }
         Exit-WithError "[$GroupName] Carpeta del grupo no encontrada."
         return
       }
 
       $GroupMeta.ShouldExecute = $true
 
-      # Check if group is enabled
-      if (-not $Global:Config.ScriptsEnabled[$ProfileName][$GroupName]) {
+      # Check if group is enabled. A restore does not depend on the current configuration
+      if ($Global:Info.Action -ne "Restore" -and -not $Global:Config.ScriptsEnabled[$ProfileName][$GroupName]) {
         $GroupMeta.GroupInfo.Status = 'Skipped'
         Write-Host ""
         Show-Info -Message "[$GroupName] Grupo no presente en la configuración. No se ejecutará." -NoConsole
@@ -257,9 +614,17 @@ function Invoke-Group {
       $GroupMeta.Backup = [ordered]@{}
 
       if ($Global:Info.Action -eq "Restore") {
+        # Copy of the current state taken before restoring
+        $GroupMeta.PreRestoreFilePath = if ($Global:PreRestoreFolderPath) { Join-Path $Global:PreRestoreFolderPath "$GroupName.json" } else { $null }
+        $GroupMeta.PreRestoreBackup = [ordered]@{}
+
         # Load the backup file if it exists
-        if (Test-Path $GroupMeta.BackupFilePath) {
-          $GroupMeta.Backup = ConvertTo-HashtableRecursive (Get-Content -Path $GroupMeta.BackupFilePath -Encoding UTF8 | ConvertFrom-Json)
+        if ($GroupMeta.BackupFilePath -and (Test-Path -LiteralPath $GroupMeta.BackupFilePath)) {
+          $loadedBackup = ConvertTo-HashtableRecursive (Get-Content -LiteralPath $GroupMeta.BackupFilePath -Raw -Encoding UTF8 | ConvertFrom-Json)
+          if ($loadedBackup -isnot [System.Collections.IDictionary]) {
+            throw "El archivo de respaldo del grupo no tiene un formato válido."
+          }
+          $GroupMeta.Backup = $loadedBackup
         }
         else {
           Show-Info -Message "[$GroupName] Omitiendo por no existir archivo de respaldo." -NoConsole
@@ -301,6 +666,13 @@ function Invoke-Group {
             $PolicyInfo.Status = 'Skipped'
             Show-Info -Message "[$GroupName] [$($PolicyInfo.Name)] Política no encontrada en el archivo de respaldo. No se restaurará."
             Save-GlobalInfo
+            continue
+          }
+          elseif ($Global:Info.Action -eq "Restore" -and (-not (Test-SafeName $PolicyInfo.Name) -or -not (Test-Path -LiteralPath $script.FullName -PathType Leaf))) {
+            # The policy is in the backup but its script no longer exists: it cannot be restored, and must not be ignored silently
+            $PolicyInfo.Status = 'Skipped'
+            Add-ManualAction -GroupName $GroupName -PolicyName $PolicyInfo.Name -Reason "La política ya no existe en el perfil, por lo que no se puede restaurar."
+            Show-Warning "[$GroupName] [$($PolicyInfo.Name)] La política ya no existe en el perfil, por lo que no se puede restaurar."
             continue
           }
 
@@ -377,14 +749,18 @@ function Invoke-Group {
       Show-TableHeader
     }
     "Backup" {
+      # When restoring, the backup is a copy of the current state taken before restoring
+      $backupTargetPath = if ($Global:Info.Action -eq "Restore") { $GroupMeta.PreRestoreFilePath } else { $GroupMeta.BackupFilePath }
+      $backup = if ($Global:Info.Action -eq "Restore") { $GroupMeta.PreRestoreBackup } else { $GroupMeta.Backup }
+
       # Initialize backup file with empty JSON object
       try {
-        $backupFile = [System.IO.File]::Open($GroupMeta.BackupFilePath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+        $backupFile = [System.IO.File]::Open($backupTargetPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
         $backupFileWriter = [System.IO.StreamWriter]::new($backupFile, [System.Text.Encoding]::UTF8)
         $backupFileWriter.AutoFlush = $true
       }
       catch {
-        Exit-WithError -Message "[$GroupName] No se ha podido crear el archivo de respaldo: $($GroupMeta.BackupFilePath). $_" -Code -2
+        Exit-WithError -Message "[$GroupName] No se ha podido crear el archivo de respaldo: $backupTargetPath. $_" -Code -2
       }
       Save-Backup
     }
@@ -409,6 +785,14 @@ function Invoke-Group {
     try {
       $PolicyInfo = $GroupMeta.GroupInfo.Policies | Where-Object { $_.Name -eq $p }
 
+      # Only the planned policies are shown, backed up, changed and validated
+      if ($null -ne $GroupMeta.Planned -and $Action -in @("Test", "Backup", "Set", "Restore", "Assert") -and -not $GroupMeta.Planned.Contains($PolicyInfo.Name)) {
+        if ($Action -ne "Test") {
+          $PolicyInfo.Status = if ($Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name].IsValid) { 'Compliant' } else { 'Skipped' }
+        }
+        continue
+      }
+
       if (($Action -eq "Set" -or $Action -eq "Assert") -and -not $GroupMeta.Backup.Contains($PolicyInfo.Name)) {
         $PolicyInfo.Status = 'Skipped'
         Save-GlobalInfo
@@ -428,7 +812,8 @@ function Invoke-Group {
       $PolicyMeta = $Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name]
 
       $invokeFunction = "Invoke-$($PolicyMeta.Type)Policy"
-      & $invokeFunction -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $GroupMeta.Backup -Action $Action
+      $policyBackup = if ($Action -eq "Backup" -and $Global:Info.Action -eq "Restore") { $GroupMeta.PreRestoreBackup } else { $GroupMeta.Backup }
+      & $invokeFunction -GroupName $GroupName -PolicyInfo $PolicyInfo -PolicyMeta $PolicyMeta -Backup $policyBackup -Action $Action
 
       $PolicyInfo.Status = 'Completed'
       Save-GlobalInfo
@@ -450,9 +835,9 @@ function Invoke-Group {
     if ($backupFile) {
       $backupFile.Close()
     }
-    # If $GroupMeta.Backup it's empty, remove the file
-    if ($GroupMeta.Backup.Count -eq 0 -and $GroupMeta.BackupFilePath) {
-      Remove-Item -Path $GroupMeta.BackupFilePath -ErrorAction SilentlyContinue
+    # If the backup is empty, remove the file
+    if ($backup.Count -eq 0 -and $backupTargetPath) {
+      Remove-Item -LiteralPath $backupTargetPath -ErrorAction SilentlyContinue
     }
   }
 }

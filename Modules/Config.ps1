@@ -114,6 +114,7 @@ function Get-LocalConfig {
     StopOnProfileError               = $true
     MaxValidationIterations          = 5
     RemoveUnknownPrivilegeSetEntries = $false
+    CreateRestorePoint               = $true
     ScriptsEnabled                   = [ordered]@{}
   }
 
@@ -193,6 +194,7 @@ function Show-Config {
     StopOnProfileError               = 'Si está activado, la ejecución se detendrá ante cualquier error ocurrido durante la ejecución de un perfil, grupo o política.'
     MaxValidationIterations          = 'Número de iteraciones máximas a realizar para validar la aplicación o restauración de todas las políticas de un perfil.'
     RemoveUnknownPrivilegeSetEntries = 'Si está activado, se eliminarán las entradas desconocidas en las políticas de seguridad con método de comparación PrivilegeSet.'
+    CreateRestorePoint               = 'Si está activado, se crea un punto de restauración del sistema antes de aplicar un perfil (si la protección del sistema está activada en el equipo).'
   }
 
   # Print all general config keys except ScriptsEnabled

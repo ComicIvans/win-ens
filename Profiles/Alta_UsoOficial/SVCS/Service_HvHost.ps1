@@ -11,4 +11,5 @@ $PolicyMeta = [PSCustomObject]@{
   Type          = 'Service'
   ServiceName   = 'HvHost'
   ExpectedValue = 'Disabled'
+  AccessRisk    = 'VirtualMachine'
 }

@@ -13,4 +13,5 @@ $PolicyMeta = [PSCustomObject]@{
   Property         = 'SeRemoteInteractiveLogonRight'
   ExpectedValue    = @()
   ComparisonMethod = 'PrivilegeSet'
+  AccessRisk       = 'RemoteDesktop'
 }

@@ -7,6 +7,7 @@
 
 BeforeAll {
   . (Join-Path $PSScriptRoot '..\Modules\PolicyExecutor.ps1')
+  . (Join-Path $PSScriptRoot '..\Modules\BackupStore.ps1')
 
   # Loads the $PolicyMeta of every policy file in a child scope
   $Script:Policies = foreach ($file in Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter '*.ps1') {
@@ -59,6 +60,29 @@ Describe 'Shipped policies' {
   It 'have valid service start types' {
     $failures = $Script:Policies | Where-Object { $_.Meta.Type -eq 'Service' -and $null -eq (ConvertTo-ServiceStartValue $_.Meta.ExpectedValue) } |
       ForEach-Object { "$($_.File): '$($_.Meta.ExpectedValue)'" }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'have group and policy names that backups accept' {
+    $failures = Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter '*.ps1' |
+      Where-Object { -not (Test-SafeName $_.BaseName) -or -not (Test-SafeName $_.Directory.Name) -or -not (Test-SafeName $_.Directory.Parent.Name) } |
+      ForEach-Object { $_.FullName }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'tag the policies that can cut off Remote Desktop or the integration with the hypervisor' {
+    $rdpServices = @('TermService', 'SessionEnv', 'UmRdpService')
+    $vmServices = @('HvHost', 'vmicguestinterface', 'vmicheartbeat', 'vmickvpexchange', 'vmicrdv', 'vmicshutdown', 'vmictimesync', 'vmicvmsession', 'vmicvss')
+    $failures = $Script:Policies | ForEach-Object {
+      $meta = $_.Meta
+      $expected = $null
+      if ($meta.Type -eq 'Service' -and $meta.ServiceName -in $rdpServices -and (ConvertTo-ServiceStartValue $meta.ExpectedValue) -eq 4) { $expected = 'RemoteDesktop' }
+      elseif ($meta.Type -eq 'Service' -and ($meta.ServiceName -in $vmServices -or $meta.ServiceName -like 'vmic*') -and (ConvertTo-ServiceStartValue $meta.ExpectedValue) -eq 4) { $expected = 'VirtualMachine' }
+      elseif ($meta.Type -eq 'Security' -and $meta.Property -eq 'SeDenyRemoteInteractiveLogonRight' -and @($meta.ExpectedValue).Count -gt 0) { $expected = 'RemoteDesktop' }
+      elseif ($meta.Type -eq 'Security' -and $meta.Property -eq 'SeRemoteInteractiveLogonRight' -and @($meta.ExpectedValue).Count -eq 0) { $expected = 'RemoteDesktop' }
+      if ($expected -and $meta.AccessRisk -ne $expected) { "$($_.File): AccessRisk should be '$expected'" }
+      if ($meta.AccessRisk -and $meta.AccessRisk -notin @('RemoteDesktop', 'VirtualMachine')) { "$($_.File): unknown AccessRisk '$($meta.AccessRisk)'" }
+    }
     $failures | Should -BeNullOrEmpty
   }
 }

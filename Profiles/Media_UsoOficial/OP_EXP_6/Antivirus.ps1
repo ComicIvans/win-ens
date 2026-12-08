@@ -6,60 +6,78 @@
 # Object with policy's metadata
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '')]
 $PolicyMeta = [PSCustomObject]@{
-  Name        = 'Antivirus'
-  Description = 'Antivirus'
-  Type        = 'Custom'
-  IsValid     = $null
-  Defender    = $null
-  OtherAv     = $null
+  Name                 = 'Antivirus'
+  Description          = 'Antivirus'
+  Type                 = 'Custom'
+  IsValid              = $null
+  Defender             = $null
+  OtherAv              = $null
+  RequiresManualAction = $false
+  ManualActionOnly     = $false
+  ManualActionReason   = $null
 }
 
 function Initialize-Policy {
-  # Read third-party registered antivirus products
-  $antivirus = Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct | Where-Object { $_.displayName -ne "Windows Defender" }
-
-  # Project to simple objects with name and status
+  # Antivirus products registered in the Security Center. Bit 0x1000 of productState means "enabled"
+  $products = @()
+  try {
+    $products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction Stop)
+  }
+  catch {
+    Show-Warning "[$($PolicyInfo.Name)] No se han podido consultar los antivirus registrados en el Centro de seguridad: $_" -NoConsole
+  }
   $PolicyMeta.OtherAv = @(
-    $antivirus | ForEach-Object {
+    $products | Where-Object { $null -ne $_ -and "$($_.displayName)" -notmatch '^(Windows|Microsoft) Defender' } | ForEach-Object {
       [PSCustomObject]@{
-        Name         = $_.displayName
+        Name         = "$($_.displayName)"
         ProductState = $_.productState
+        Enabled      = [bool]([int64]$_.productState -band 0x1000)
       }
     }
   )
 
-  $defender = Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct | Where-Object { $_.displayName -eq "Windows Defender" } | ForEach-Object {
-    [PSCustomObject]@{
-      Name         = $_.displayName
-      ProductState = $_.productState
+  # Microsoft Defender status. If it cannot be read (not installed, disabled by another antivirus...), it is not enabled
+  $PolicyMeta.Defender = $null
+  try {
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    $PolicyMeta.Defender = [PSCustomObject]@{
+      AMServiceEnabled          = [bool]$status.AMServiceEnabled
+      AntivirusEnabled          = [bool]$status.AntivirusEnabled
+      AntispywareEnabled        = [bool]$status.AntispywareEnabled
+      RealTimeProtectionEnabled = [bool]$status.RealTimeProtectionEnabled
     }
   }
-  if ($defender) {
-    $status = Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, AntispywareEnabled, RealTimeProtectionEnabled
-    $defender | Add-Member -MemberType NoteProperty -Name Status -Value $status
-    $PolicyMeta.Defender = $defender
+  catch {
+    Show-Warning "[$($PolicyInfo.Name)] No se ha podido leer el estado de Microsoft Defender: $_" -NoConsole
   }
 
-  # Valid if there is a third-party AV or Defender is fully enabled
-  $defenderAllOn = $false
-  if ($defender) {
-    $defenderAllOn = ($status.AMServiceEnabled -and $status.AntivirusEnabled -and $status.AntispywareEnabled -and $status.RealTimeProtectionEnabled)
+  # Valid if an enabled third-party antivirus is registered or Defender is fully enabled
+  $d = $PolicyMeta.Defender
+  $defenderAllOn = $null -ne $d -and $d.AMServiceEnabled -and $d.AntivirusEnabled -and $d.AntispywareEnabled -and $d.RealTimeProtectionEnabled
+  $otherEnabled = @($PolicyMeta.OtherAv | Where-Object { $_.Enabled }).Count -gt 0
+  $PolicyMeta.IsValid = [bool]($defenderAllOn -or $otherEnabled)
+
+  # The tool does not change the antivirus: protections disabled by tamper protection, by another product or
+  # by the user must be enabled from Windows Security
+  $PolicyMeta.RequiresManualAction = -not $PolicyMeta.IsValid
+  # The tool never changes anything for this policy: it is only reported as a manual action
+  $PolicyMeta.ManualActionOnly = -not $PolicyMeta.IsValid
+  $PolicyMeta.ManualActionReason = if ($PolicyMeta.IsValid) { $null } else {
+    "No hay ningún antivirus activo con todas sus protecciones. Activa la protección antivirus y en tiempo real desde Seguridad de Windows (o el antivirus instalado)."
   }
-  $PolicyMeta.IsValid = $defenderAllOn -or $PolicyMeta.OtherAv.Count -gt 0
 }
 
 function Test-Policy {
   $expected = "Windows Defender (AM=On, AV=On, AS=On, RP=On)"
   $current = @()
 
-  if ($PolicyMeta.OtherAv) {
-    foreach ($item in $PolicyMeta.OtherAv) {
-      if ($null -ne $item) { $current += "$($item.Name) ($($item.ProductState))" }
-    }
+  foreach ($item in @($PolicyMeta.OtherAv | Where-Object { $null -ne $_ })) {
+    $state = if ($item.Enabled) { 'On' } else { 'Off' }
+    $current += "$($item.Name) ($state)"
   }
 
   if ($PolicyMeta.Defender) {
-    $st = $PolicyMeta.Defender.Status
+    $st = $PolicyMeta.Defender
     $amFlag = if ($st.AMServiceEnabled) { 'On' } else { 'Off' }
     $avFlag = if ($st.AntivirusEnabled) { 'On' } else { 'Off' }
     $asFlag = if ($st.AntispywareEnabled) { 'On' } else { 'Off' }
@@ -73,6 +91,7 @@ function Test-Policy {
 }
 
 function Backup-Policy {
+  # Informative only: the antivirus state is not restored
   $Backup[$PolicyInfo.Name] = [PSCustomObject]@{
     Defender = $PolicyMeta.Defender
     OtherAv  = $PolicyMeta.OtherAv
@@ -81,30 +100,19 @@ function Backup-Policy {
 }
 
 function Set-Policy {
-  if ($PolicyMeta.OtherAv.Count -gt 0) {
-    Show-Warning "[$($PolicyInfo.Name)] Se ha detectado algún antivirus de terceros, los cuales no están soportados. No se realizará ninguna acción."
-    return
-  }
-  if ($null -eq $PolicyMeta.Defender) {
-    # Reinstall Windows Defender
-    Show-Info "[$($PolicyInfo.Name)] Tratando de reinstalar Windows Defender..."
-    Get-AppxPackage Microsoft.SecHealthUI -AllUsers | Reset-AppxPackage
-    Initialize-Policy
-    if ($null -eq $PolicyMeta.Defender) {
-      Exit-WithError "[$($PolicyInfo.Name)] No se pudo encontrar Windows Defender."
-    }
-  }
-  $defenderAllOn = ($PolicyMeta.Defender.Status.AMServiceEnabled -and $PolicyMeta.Defender.Status.AntivirusEnabled -and $PolicyMeta.Defender.Status.AntispywareEnabled -and $PolicyMeta.Defender.Status.RealTimeProtectionEnabled)
-  if (-not $defenderAllOn) {
-    Show-Warning "[$($PolicyInfo.Name)] Windows Defender no está completamente habilitado. Debes habilitar todas las protecciones manualmente."
-  }
+  # Nothing is changed automatically: the pending action is reported at the end of the execution
 }
 
 function Restore-Policy {
-  Show-Warning "[$($PolicyInfo.Name)] Esta política no se puede restaurar automáticamente. No se realizará ninguna acción."
+  Show-Warning "[$($PolicyInfo.Name)] Esta política no se modifica automáticamente, por lo que no hay nada que restaurar."
 }
 
 function Assert-Policy {
-  # Not supported
+  switch ($Global:Info.Action) {
+    "Set" {
+      Initialize-Policy
+      return [bool]$PolicyMeta.IsValid
+    }
+  }
   return $true
 }
