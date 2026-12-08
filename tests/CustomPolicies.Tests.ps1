@@ -1,14 +1,15 @@
 ﻿###############################################################################
 # CustomPolicies.Tests.ps1
 # Pester 5+ tests for the Custom policies Pwd_ExpireEnabled, Firewall,
-# Antivirus and Update_Level (same files in every profile). System cmdlets
+# Antivirus and Update_Level (shared catalog). System cmdlets
 # are mocked: nothing is read from or changed on the computer.
 # Run with: Invoke-Pester -Path .\tests
 ###############################################################################
 
 BeforeDiscovery {
-  $profilesPath = Join-Path $PSScriptRoot '..\Profiles'
-  $find = { param($Name) Get-ChildItem -Path $profilesPath -Recurse -Filter "$Name.ps1" | ForEach-Object { @{ Path = $_.FullName; ProfileName = $_.Directory.Parent.Name } } }
+  # The shared catalog and the profiles' own files (ProfileName is 'Policies' for the catalog)
+  $policyFolders = @((Join-Path $PSScriptRoot '..\Policies'), (Join-Path $PSScriptRoot '..\Profiles'))
+  $find = { param($Name) Get-ChildItem -Path $policyFolders -Recurse -Filter "$Name.ps1" | ForEach-Object { @{ Path = $_.FullName; ProfileName = $_.Directory.Parent.Name } } }
   $pwdFiles = & $find 'Pwd_ExpireEnabled'
   $firewallFiles = & $find 'Firewall'
   $antivirusFiles = & $find 'Antivirus'

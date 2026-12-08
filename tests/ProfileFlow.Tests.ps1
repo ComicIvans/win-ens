@@ -114,6 +114,18 @@ Describe 'Invoke-Profile' {
     @($Global:Info.ManualActions | Where-Object { $_.Group -eq 'Sistema' }).Count | Should -Be 0
   }
 
+  It 'stops a <Action> when the manifest lists policies that do not exist, without executing any group' -ForEach @(
+    @{ Action = 'Test' }
+    @{ Action = 'Set' }
+  ) {
+    Reset-Flow -Action $Action
+    Mock Get-ProfileManifest { [PSCustomObject]@{ Groups = @([PSCustomObject]@{ Name = 'G'; Policies = @('A') }); Missing = @('G/Gone') } }
+    Invoke-Profile -ProfileName $Script:ProfileName
+    $Script:Calls.Count | Should -Be 0
+    $Global:Info.Profile.Status | Should -Be 'Cancelled'
+    @($Global:Info.Error | Where-Object { $_ -match 'G/Gone' }).Count | Should -Be 1
+  }
+
   It 'shows the notice of a policy that is going to be applied' {
     Reset-Flow
     Mock Show-Warning { }
@@ -321,7 +333,7 @@ Describe 'Invoke-Profile' {
 
 Describe 'Custom policy state between actions' {
   BeforeAll {
-    $Script:PwdPath = Join-Path $PSScriptRoot '..\Profiles\Media_Estandar\OP_ACC_5\Pwd_ExpireEnabled.ps1'
+    $Script:PwdPath = Join-Path $PSScriptRoot '..\Policies\OP_ACC_5\Pwd_ExpireEnabled.ps1'
     $Script:PwdInfo = [PSCustomObject]@{ Name = 'Pwd_ExpireEnabled'; Status = 'Pending' }
     # Defines the functions of the policy, so that they can be mocked
     . $Script:PwdPath

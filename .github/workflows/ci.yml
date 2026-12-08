@@ -1,0 +1,68 @@
+# Static analysis (PSScriptAnalyzer, on PowerShell 7) and tests (Pester, on Windows PowerShell 5.1 and PowerShell 7).
+# Nothing is applied to the runner: the tests mock the registry, secedit and services.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install PSScriptAnalyzer
+        run: Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Repository PSGallery -Force
+
+      - name: Analyze the tool and the tests
+        run: |
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0
+          $code = foreach ($path in @('Main.ps1', 'Modules', 'Policies', 'Profiles', 'tools')) {
+            Invoke-ScriptAnalyzer -Path $path -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          }
+          $tests = Invoke-ScriptAnalyzer -Path ./tests -Recurse -Settings ./tests/PSScriptAnalyzerSettings.psd1
+          $findings = @($code) + @($tests)
+          $findings | Format-Table -AutoSize -Property RuleName, Severity, ScriptName, Line, Message | Out-String -Width 300
+          if ($findings.Count -gt 0) { throw "PSScriptAnalyzer: $($findings.Count) finding(s)" }
+
+  test:
+    name: Pester (${{ matrix.shell }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Windows PowerShell ships Pester 3.4, which does not understand the syntax of the tests
+      - name: Install Pester
+        run: |
+          if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          }
+          Install-Module -Name Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Repository PSGallery -Force -SkipPublisherCheck
+
+      - name: Run the tests
+        run: |
+          Import-Module -Name Pester -RequiredVersion 6.3.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config

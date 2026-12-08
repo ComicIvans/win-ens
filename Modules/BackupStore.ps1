@@ -10,6 +10,9 @@
 $Script:BackupMetadataFileName = '_metadata.json'
 $Script:BackupFormatVersion = 2
 
+# Version of the tool, recorded in the metadata of each backup
+. "$PSScriptRoot\Version.ps1"
+
 # Checks a profile, group or policy name. Names read from backups are used to build paths of scripts
 # that run as administrator, so only plain names are accepted (no separators, dots or other characters)
 function Test-SafeName {
@@ -90,6 +93,7 @@ function New-BackupMetadata {
   )
   return [ordered]@{
     FormatVersion = $Script:BackupFormatVersion
+    ToolVersion   = Get-WinEnsVersion
     Kind          = $Kind
     ProfileName   = $ProfileName
     Timestamp     = $Global:Info.Timestamp

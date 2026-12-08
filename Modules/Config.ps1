@@ -3,6 +3,9 @@
 # Functions for script configuration
 ###############################################################################
 
+# The policies of each profile are resolved through the shared catalog
+. "$PSScriptRoot\Catalog.ps1"
+
 # Global object for configuration
 $Global:Config = [PSCustomObject]@{}
 
@@ -30,10 +33,16 @@ function Initialize-Configuration {
       # Change all keys in the global config to match the loaded file
       foreach ($key in $loadedFile.Keys) {
         if ($Global:Config.Keys -contains $key) {
-          $Global:Config[$key] = $loadedFile[$key]
+          $value = $loadedFile[$key]
+          # PowerShell 7 reads the integers of a JSON file as Int64; the template uses Int32
+          if ($Global:Config[$key] -is [int] -and $value -is [long] -and $value -ge [int]::MinValue -and $value -le [int]::MaxValue) {
+            $value = [int]$value
+          }
+          $Global:Config[$key] = $value
         }
         else {
-          Show-Warning "La clave '$key' del archivo de configuración es desconocida, se eliminará."
+          # It is kept in the file (it may be a misspelt key whose value the user wants to keep), but not used
+          Show-Warning "La clave '$key' del archivo de configuración es desconocida, por lo que no se tendrá en cuenta. Revisa si está mal escrita."
         }
       }
       Show-Info "Comprobando estructura del archivo de configuración..." -NoConsole
@@ -68,7 +77,7 @@ function Initialize-Configuration {
         $Global:Config.ScriptsEnabled = $sortedScripts
       }
 
-      # Save the configuration to ensure keys are ordered and consistent
+      # Save the configuration only if adding new keys or ordering them changed its content
       Save-Config -ConfigFile $ConfigFile
     }
     catch {
@@ -83,10 +92,9 @@ function Initialize-Configuration {
   if ($configIsNew) {
     # We create and save the new configuration
     try {
-      $jsonString = $localConfig | ConvertTo-Json -Depth 10
-      $jsonString | Out-File -FilePath $configFilePath -Encoding UTF8
-      Show-Success "Archivo de configuración $ConfigFile creado."
       $Global:Config = $localConfig
+      Save-Config -ConfigFile $ConfigFile
+      Show-Success "Archivo de configuración $ConfigFile creado."
     }
     catch {
       Exit-WithError "No se ha podido crear el archivo de configuración $ConfigFile. $_"
@@ -122,40 +130,38 @@ function Get-LocalConfig {
     ScriptsEnabled                   = [ordered]@{}
   }
 
-  $profDirPath = (Resolve-Path -Path (Join-Path $PSScriptRoot "..\Profiles")).Path
+  $profDirPath = (Resolve-Path -Path (Get-ProfilesRootPath)).Path
   $profDirs = Get-ChildItem -Path $profDirPath -Directory
   if ($PrintAndLog -and -not $profDirs) {
     Show-Warning "No se han encontrado carpetas de perfiles en el directorio '$profDirPath', por lo que no será posible ejecutar ninguna acción."
   }
-  
-  foreach ($profDir in ($profDirs | Sort-Object)) {
+
+  foreach ($profDir in ($profDirs | Sort-Object Name)) {
     # If the Scripts key for the profile does not exist, we create it
     if (-not $localConfig.ScriptsEnabled.Contains($profDir.Name)) {
       $localConfig.ScriptsEnabled[$profDir.Name] = [ordered]@{}
     }
 
-    # Get the group folders
-    $groupDirs = Get-ChildItem -Path $profDir.FullName -Directory | Sort-Object
-    if ($PrintAndLog -and -not $groupDirs) {
-      Show-Warning "No se han encontrado carpetas de grupos en el directorio '$($profDir.FullName)', por lo que no será posible ejecutar dicho perfil."
+    # Policies of the profile: those of its manifest (taken from the catalog or the profile) and its own ones
+    try {
+      $list = Get-ProfilePolicyList -ProfilePath $profDir.FullName
+    }
+    catch {
+      if ($PrintAndLog) { Show-Warning "No se ha podido leer el manifest del perfil '$($profDir.Name)': $_" }
+      continue
+    }
+    if ($PrintAndLog -and $list.Groups.Count -eq 0) {
+      Show-Warning "No se han encontrado políticas para el perfil '$($profDir.Name)', por lo que no será posible ejecutarlo."
     }
 
-    foreach ($groupDir in $groupDirs) {
+    foreach ($group in ($list.Groups | Sort-Object Name)) {
       # If the group key does not exist in the profile, we create it
-      if (-not $localConfig.ScriptsEnabled[$profDir.Name].Contains($groupDir.Name)) {
-        $localConfig.ScriptsEnabled[$profDir.Name][$groupDir.Name] = [ordered]@{}
+      if (-not $localConfig.ScriptsEnabled[$profDir.Name].Contains($group.Name)) {
+        $localConfig.ScriptsEnabled[$profDir.Name][$group.Name] = [ordered]@{}
       }
-
-      # Policies: any .ps1 file in the group directory
-      $policyFiles = Get-ChildItem -Path $groupDir.FullName -File -Filter "*.ps1" | Sort-Object
-      if ($PrintAndLog -and -not $policyFiles) {
-        Show-Warning "No se han encontrado archivos de políticas en el directorio '$($groupDir.FullName)', por lo que no será posible ejecutar dicho grupo."
-      }
-
-      foreach ($file in $policyFiles) {
-        $policyName = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
-        # We assign true to enable the policy by default
-        $localConfig.ScriptsEnabled[$profDir.Name][$groupDir.Name][$policyName] = $true
+      # We assign true to enable the policy by default
+      foreach ($policyName in ($group.Policies | Sort-Object { "$_.ps1" })) {
+        $localConfig.ScriptsEnabled[$profDir.Name][$group.Name][$policyName] = $true
       }
     }
   }
@@ -187,7 +193,7 @@ function Show-Config {
   )
 
   Show-Header3Lines "CONFIGURACIÓN ACTUAL"
-  
+
   Show-Header1Line "Configuración general"
 
   # Dictionary with descriptions for each general config key
@@ -238,7 +244,7 @@ function Show-Config {
   }
   Write-Host ("{0}) Ninguno" -f $index) -ForegroundColor DarkCyan
   $choiceNumber = Read-Host -Prompt "Introduce el número correspondiente"
-      
+
   if ($choiceNumber -eq 0) {
     $profilesToShow = $profiles
   }
@@ -262,22 +268,22 @@ function Show-Config {
   foreach ($prof in $profilesToShow) {
     $diffLocalNotInGlobal[$prof] = @{}
     $diffGlobalNotInLocal[$prof] = @{}
-      
+
     # Get the groups for the profile in the local and global configurations
     $localGroups = @()
-    if ($localConfig.ScriptsEnabled.Contains($prof)) { 
-      $localGroups = $localConfig.ScriptsEnabled[$prof].Keys 
+    if ($localConfig.ScriptsEnabled.Contains($prof)) {
+      $localGroups = $localConfig.ScriptsEnabled[$prof].Keys
     }
     $globalGroups = @()
-    if ($Global:Config.ScriptsEnabled.Contains($prof)) { 
-      $globalGroups = $Global:Config.ScriptsEnabled[$prof].Keys 
+    if ($Global:Config.ScriptsEnabled.Contains($prof)) {
+      $globalGroups = $Global:Config.ScriptsEnabled[$prof].Keys
     }
     $allGroups = ($localGroups + $globalGroups | Select-Object -Unique)
-      
+
     foreach ($group in $allGroups) {
       $diffLocalNotInGlobal[$prof][$group] = @()
       $diffGlobalNotInLocal[$prof][$group] = @()
-          
+
       $localScripts = @()
       if (($localConfig.ScriptsEnabled[$prof]) -and ($localConfig.ScriptsEnabled[$prof].Contains($group))) {
         $localScripts = $localConfig.ScriptsEnabled[$prof][$group].Keys
@@ -287,7 +293,7 @@ function Show-Config {
         $globalScripts = $Global:Config.ScriptsEnabled[$prof][$group].Keys
       }
       $allScripts = ($localScripts + $globalScripts | Select-Object -Unique)
-          
+
       foreach ($script in $allScripts) {
         if ($globalScripts -notcontains $script) {
           # Exists in local but not in global
@@ -331,7 +337,7 @@ function Show-Config {
     }
     if ($foundDiscrepancies) { break }
   }
-  
+
   # If discrepancies were found, we show a message and the details
   if ($foundDiscrepancies) {
     Show-Header1Line "Discrepancias detectadas en la configuración"
@@ -347,13 +353,13 @@ function Show-Config {
         if ($diffLocalNotInGlobal[$prof].Contains($group) -and $diffLocalNotInGlobal[$prof][$group].Count -gt 0) {
           foreach ($script in $diffLocalNotInGlobal[$prof][$group]) {
             Write-Host ""
-            Write-Host "  -> La polítia '$script' no se contemplaba en la configuración. No se aplicará salvo que se agregue a la configuración." -ForegroundColor Blue
+            Write-Host "  -> La política '$script' no se contemplaba en la configuración. No se aplicará salvo que se agregue a la configuración." -ForegroundColor Blue
           }
         }
         if ($diffGlobalNotInLocal[$prof].Contains($group) -and $diffGlobalNotInLocal[$prof][$group].Count -gt 0) {
           foreach ($script in $diffGlobalNotInLocal[$prof][$group]) {
             Write-Host ""
-            Write-Host "  -> La polítia '$script' se contempla en la configuración pero no se ha encontrado su archivo correspondiente. No se aplicará." -ForegroundColor Yellow
+            Write-Host "  -> La política '$script' se contempla en la configuración pero no se ha encontrado su archivo correspondiente. No se aplicará." -ForegroundColor Yellow
           }
         }
         if ($diffLocalNotInGlobal[$prof][$group].Count -gt 0) {
@@ -374,7 +380,7 @@ function Show-Config {
       }
     }
   }
-  
+
   # Show the current global configuration
   Show-Header1Line "Estado de las políticas actuales"
 
@@ -385,7 +391,7 @@ function Show-Config {
     Write-Host "Perfil: $prof" -ForegroundColor Magenta
     foreach ($group in $Global:Config.ScriptsEnabled[$prof].Keys) {
       Write-Host " Grupo: $group" -ForegroundColor Cyan
-          
+
       $globalScripts = $Global:Config.ScriptsEnabled[$prof][$group].Keys
       $localScripts = @()
       if (($localConfig.ScriptsEnabled[$prof]) -and ($localConfig.ScriptsEnabled[$prof].Contains($group))) {
@@ -416,7 +422,7 @@ function Show-Config {
     }
     Write-Host ""
   }
-  
+
   Write-Host "Presiona Enter para volver al menú."
   Read-Host
 }
@@ -427,7 +433,7 @@ function Get-ScriptsEnabledSubset {
     [Parameter(Mandatory = $true)]
     $Config
   )
-  
+
   if (-not $Config.ScriptsEnabled) {
     return @{ Scripts = @{} }
   }
@@ -471,15 +477,15 @@ function Merge-PolicyGroup {
   $allKeys = ($GlobalGroup.Keys + $LocalGroup.Keys | Select-Object -Unique)
 
   # Sort the keys; if they have numeric prefixes, sort them naturally
-  $sortedKeys = $allKeys | Sort-Object { 
-    if ($_ -match '^(\d+)_') { 
-      [int]$matches[1] 
+  $sortedKeys = $allKeys | Sort-Object {
+    if ($_ -match '^(\d+)_') {
+      [int]$matches[1]
     }
-    else { 
-      $_ 
+    else {
+      $_
     }
   }
-  
+
   $mergedGroup = [ordered]@{}
   foreach ($key in $sortedKeys) {
     # If the key exists in the global group, keep its value (true/false)
@@ -491,11 +497,12 @@ function Merge-PolicyGroup {
       $mergedGroup[$key] = $LocalGroup[$key]
     }
   }
-  
+
   return $mergedGroup
 }
 
-# Function to save the current configuration to a file
+# Function to save the current configuration to a file. The file is only written when its content changes, so that
+# checking a profile does not modify it. Unknown keys of the file are kept (they are reported when it is loaded)
 function Save-Config {
   param(
     [Parameter(Mandatory = $true)]
@@ -504,11 +511,33 @@ function Save-Config {
 
   $configFilePath = Join-Path $PSScriptRoot "..\$ConfigFile"
 
-  # Convert the global configuration to a JSON string and save it to the file
   try {
-    $jsonString = $Global:Config | ConvertTo-Json -Depth 10
-    $jsonString | Out-File -FilePath $configFilePath -Encoding UTF8
-    Show-Info -Message "Archivo de configuración $ConfigFile guardado." -NoConsole
+    $content = [ordered]@{}
+    foreach ($key in @($Global:Config.Keys)) { $content[$key] = $Global:Config[$key] }
+
+    $onDisk = $null
+    if (Test-Path -LiteralPath $configFilePath -PathType Leaf) {
+      try {
+        $onDisk = ConvertTo-HashtableRecursive -Object (Get-Content -LiteralPath $configFilePath -Raw -Encoding UTF8 | ConvertFrom-Json) -Ordered
+      }
+      catch {
+        $onDisk = $null
+      }
+      if ($onDisk -is [System.Collections.IDictionary]) {
+        foreach ($key in @($onDisk.Keys)) {
+          if (-not $content.Contains($key)) { $content[$key] = $onDisk[$key] }
+        }
+      }
+    }
+
+    # Each version of PowerShell formats the JSON differently, so the content is compared
+    $changed = $null -eq $onDisk -or (($onDisk | ConvertTo-Json -Depth 10 -Compress) -ne ($content | ConvertTo-Json -Depth 10 -Compress))
+    if ($changed) {
+      # UTF-8 with BOM in both versions of PowerShell, so that Windows PowerShell 5.1 reads the accents of the legal notice
+      $jsonString = $content | ConvertTo-Json -Depth 10
+      [System.IO.File]::WriteAllText($configFilePath, $jsonString, [System.Text.UTF8Encoding]::new($true))
+      Show-Info -Message "Archivo de configuración $ConfigFile guardado." -NoConsole
+    }
   }
   catch {
     Exit-WithError "No se ha podido guardar el archivo de configuración. $_"

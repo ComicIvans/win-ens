@@ -92,6 +92,28 @@ Describe 'Get-ProfileFingerprint' {
     finally { [System.Threading.Thread]::CurrentThread.CurrentCulture = $culture }
   }
 
+  It 'covers the policies taken from the catalog and which file defines each one' {
+    $tool = Join-Path $TestDrive "tool$([guid]::NewGuid())"
+    $catalog = Join-Path $tool 'Policies'
+    $own = Join-Path $tool 'Profiles\P'
+    New-Item -ItemType Directory -Path (Join-Path $catalog 'G2'), $own -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $catalog 'G2\C1.ps1') -Value 'shared'
+    Set-Content -LiteralPath (Join-Path $catalog 'G2\Unused.ps1') -Value 'unused'
+    Set-Content -LiteralPath (Join-Path $own 'profile.manifest.json') -Value '{"Name":"P","Groups":[{"Name":"G2","Policies":["C1"]}]}'
+    $first = Get-ProfileFingerprint -ProfilePath $own
+    # A policy of the catalog that the profile does not use does not count
+    Set-Content -LiteralPath (Join-Path $catalog 'G2\Unused.ps1') -Value 'changed'
+    Get-ProfileFingerprint -ProfilePath $own | Should -Be $first
+    # A change in a policy of the catalog that the profile uses does
+    Set-Content -LiteralPath (Join-Path $catalog 'G2\C1.ps1') -Value 'shared 2'
+    $second = Get-ProfileFingerprint -ProfilePath $own
+    $second | Should -Not -Be $first
+    # Replacing it with a file of the profile, even with the same content, too
+    New-Item -ItemType Directory -Path (Join-Path $own 'G2') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $own 'G2\C1.ps1') -Value 'shared 2'
+    Get-ProfileFingerprint -ProfilePath $own | Should -Not -Be $second
+  }
+
   It 'changes when the order or the guide of the manifest changes' {
     $manifest = Join-Path $profilePath 'profile.manifest.json'
     Set-Content -LiteralPath (Join-Path $profilePath 'G1\P2.ps1') -Value 'two'

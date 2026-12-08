@@ -19,6 +19,7 @@ function Get-ConsoleWidth {
     }
     catch {
         # Ignore errors in non-interactive consoles
+        Write-Verbose "No se ha podido leer el ancho de la consola: $_"
     }
     return 118
 }
@@ -271,7 +272,7 @@ function Show-TableRow {
         $p = if ($i -lt $policyChunks.Count) { $policyChunks[$i] } else { "" }
         $e = if ($i -lt $expectedChunks.Count) { $expectedChunks[$i] } else { "" }
         $c = if ($i -lt $currentChunks.Count) { $currentChunks[$i] } else { "" }
-        
+
         # Add status icon on the first line
         if ($i -eq 0) {
             Write-Host "$statusIcon " -ForegroundColor $rowColor -NoNewline

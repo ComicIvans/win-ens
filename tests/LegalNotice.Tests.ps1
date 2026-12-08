@@ -6,8 +6,8 @@
 ###############################################################################
 
 BeforeDiscovery {
-  $profilesPath = Join-Path $PSScriptRoot '..\Profiles'
-  $files = Get-ChildItem -Path $profilesPath -Recurse -Filter 'Logon_LegalNotice*.ps1' | ForEach-Object {
+  $policyFolders = @((Join-Path $PSScriptRoot '..\Policies'), (Join-Path $PSScriptRoot '..\Profiles'))
+  $files = Get-ChildItem -Path $policyFolders -Recurse -Filter 'Logon_LegalNotice*.ps1' | ForEach-Object {
     @{ Path = $_.FullName; Name = $_.BaseName; ProfileName = $_.Directory.Parent.Name; Key = $(if ($_.BaseName -like '*Caption') { 'LegalNoticeCaption' } else { 'LegalNoticeText' }) }
   }
 }
@@ -51,7 +51,7 @@ Describe '<Name> (<ProfileName>)' -ForEach $files {
 Describe 'Logon_LegalNoticeText' {
   It 'warns that the generic text should be customised when nothing is configured' {
     $Global:Config = [PSCustomObject]@{ EnforceMinimumPolicyValues = $false; LegalNoticeText = '' }
-    . (Join-Path $PSScriptRoot '..\Profiles\Media_Estandar\MP_EQ_2\Logon_LegalNoticeText.ps1')
+    . (Join-Path $PSScriptRoot '..\Policies\MP_EQ_2\Logon_LegalNoticeText.ps1')
     $PolicyMeta.SetNotice | Should -Match 'LegalNoticeText'
     $PolicyMeta.ExpectedValue | Should -Match 'protección de datos'
   }

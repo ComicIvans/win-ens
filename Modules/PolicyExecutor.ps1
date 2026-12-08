@@ -349,6 +349,8 @@ function Test-RegistryRestoreMatch {
 
 # Handles the execution of custom policies
 function Invoke-CustomPolicy {
+  # $Backup is read by the functions of the custom policy (Backup-Policy, Restore-Policy...), through dynamic scope
+  [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Backup')]
   param (
     [Parameter(Mandatory = $true)]
     [string]$GroupName,
@@ -1304,7 +1306,7 @@ function Invoke-SecurityPolicy {
               [object]$Source,
               [string]$contextForErrors
             )
-        
+
             if ($null -eq $Source) { return , @() }
 
             $items =
@@ -1329,7 +1331,7 @@ function Invoke-SecurityPolicy {
 
           $currentSet = ConvertTo-NormalizedPrivilegeSet -Source $PolicyMeta.CurrentValue -contextForErrors "presente en '$($PolicyMeta.Property)' dentro de la configuración de seguridad del sistema"
           $expectedSet = ConvertTo-NormalizedPrivilegeSet -Source $PolicyMeta.ExpectedValue -contextForErrors "presente en los valores esperados para la política"
-      
+
           $PolicyMeta.IsValid = -not (Compare-Object -ReferenceObject $currentSet -DifferenceObject $expectedSet)
 
           if ($null -ne $PolicyMeta.CurrentValue) {

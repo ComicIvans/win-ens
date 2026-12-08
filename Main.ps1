@@ -98,10 +98,14 @@ if (-not (Assert-InstallLocationSecurity -Root $PSScriptRoot -Repair:$RepairPerm
     exit 1
 }
 
+# Import the version of the tool
+Import-Module "$PSScriptRoot\Modules\Version.ps1"
 # Import utility functions
 Import-Module "$PSScriptRoot\Modules\Utils.ps1"
 # Import PrintsAndLogs, where print functions are defined
 Import-Module "$PSScriptRoot\Modules\PrintsAndLogs.ps1"
+# Import the shared policy catalog
+Import-Module "$PSScriptRoot\Modules\Catalog.ps1"
 # Import configuration functions
 Import-Module "$PSScriptRoot\Modules\Config.ps1"
 # Import profile executor
@@ -116,6 +120,7 @@ Import-Module "$PSScriptRoot\Modules\Evidence.ps1"
 # Global object with general execution information
 $Global:Info = [PSCustomObject]@{
     Timestamp = (Get-Date).ToString("yyyy-MM-dd_HH-mm-ss")
+    ToolVersion = Get-WinEnsVersion
     MachineId = Get-ItemPropertyValue -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name "MachineGuid"
     Action         = ''
     Error          = ''
@@ -375,9 +380,12 @@ function Confirm-Execution {
     return ($answer -match '^\s*[sSyY]')
 }
 
-# Check for profiles' directory
+# Check for profiles' directory and the catalog of policies
 if (-not (Test-Path "$PSScriptRoot\Profiles")) {
     Exit-WithError "No se ha encontrado el directorio de perfiles: $PSScriptRoot\Profiles" -Code -1
+}
+if (-not (Test-Path -LiteralPath "$PSScriptRoot\Policies" -PathType Container)) {
+    Exit-WithError "No se ha encontrado el catálogo de políticas: $PSScriptRoot\Policies. La copia de la herramienta está incompleta: vuelve a descargarla." -Code -1
 }
 
 # Log directories
@@ -440,6 +448,7 @@ catch {
 }
 
 Show-Header3Lines "SCRIPT PARA LA ADECUACIÓN AL ENS"
+Show-Info "WIN-ENS, versión $(Get-WinEnsVersion)."
 
 # Initialize configuration
 Initialize-Configuration -ConfigFile $ConfigFile

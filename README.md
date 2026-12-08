@@ -135,7 +135,10 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 - **Modules/**: Carpeta que agrupa el resto de la lógica del proyecto:
 
   - **InstallSecurity.ps1**: Comprobación y reparación de los permisos de la carpeta de la herramienta.
-  - **Config.ps1**: Gestión del archivo de configuración (`config.json` por defecto), detección y sincronización con la estructura real.
+  - **Config.ps1**: Gestión del archivo de configuración (`config.json` por defecto), detección y sincronización con la estructura real (ver [Configuración](#configuración)).
+  - **Catalog.ps1**: Localiza el archivo de cada política (el del perfil o el del catálogo) y la lista de políticas de un perfil.
+  - **Manifest.ps1**: Lectura del manifest de cada perfil y del orden de ejecución.
+  - **Version.ps1**: Versión de la herramienta (ver [CHANGELOG.md](CHANGELOG.md)).
   - **PrintsAndLogs.ps1**: Funciones de impresión y registro con formato homogéneo y colores (`Show-Info`, `Show-Error`, `Show-Success`, etc.).
   - **Utils.ps1**: Funciones de utilidad, conversión y validación recursiva de objetos, guardado de archivos en disco (backups, info), etc.
   - **PolicyExecutor.ps1**: Lógica genérica para ejecutar tipos de políticas predeterminados.
@@ -146,10 +149,14 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
   - **Evidence.ps1**: Informe de evidencias de una comprobación y su hash.
   - **Templates.ps1**: Plantillas para validar objetos (configuración y varios tipos de `PolicyMeta`).
 
-- **Profiles/**: Carpeta que contiene todos los perfiles, sus grupos y sus políticas.
+- **Policies/**: Catálogo de políticas. Cada política se define una sola vez, en `Policies/<grupo>/<política>.ps1`, y la usan todos los perfiles que la incluyen. Los grupos (por ejemplo, `OP_ACC_4`) siguen la numeración de CLARA (ver [Medidas del ENS](#medidas-del-ens)). La lista de políticas de cada perfil, con su valor esperado, está en [docs/POLITICAS.md](docs/POLITICAS.md).
 
-  - **Media_Estandar/**, **Alta_UsoOficial/**, etc.: Carpetas de perfiles con subcarpetas de grupos (por ejemplo, `OP_ACC_4`), que contienen los scripts de políticas (`*.ps1`).  
-    El orden de ejecución lo define el manifest `profile.manifest.json` de cada perfil.
+- **Profiles/**: Carpeta con los perfiles (**Media_Estandar/**, **Media_UsoOficial/**, **Alta_UsoOficial/**).
+
+  - El manifest `profile.manifest.json` de cada perfil indica la guía para la que está pensado y qué grupos y políticas del catálogo aplica, en el orden en que se ejecutan (ver [Orden de ejecución de grupos y políticas](#orden-de-ejecución-de-grupos-y-políticas)).
+  - Un perfil puede tener su propia versión de una política en `Profiles/<perfil>/<grupo>/<política>.ps1`, que sustituye a la del catálogo en ese perfil. Por ejemplo, `Media_Estandar` tiene su propia `UserRights_AddWorkstationsToDomain`, porque la guía fija para él un valor distinto del de los perfiles de uso oficial.
+
+- **docs/**, **tools/** y **tests/**: Documentación generada, scripts de mantenimiento (tabla de políticas y paquete de cada versión) y tests de Pester. No intervienen en la ejecución. **tools/** y **tests/** no se incluyen en el paquete de cada versión; **docs/** sí (ver [Desarrollo](#desarrollo)).
 
 - **Logs/**: Directorio donde se almacenan:
 
@@ -209,6 +216,45 @@ La estructura se basa en un enfoque modular, con toda la lógica en la carpeta `
 3. Selecciona la acción y el perfil a aplicar, o usa parámetros para ejecución no interactiva.
 4. Consulta las carpetas `Logs` y `Backups` para ver resultados y copias.
 5. Revisa la salida en pantalla para seguir la ejecución.
+
+---
+
+## Configuración
+
+La configuración está en `config.json`, en la carpeta de la herramienta (o en el indicado con `-ConfigFile`, relativo a esa carpeta). Si no existe, se crea al arrancar con los valores por defecto y con todas las políticas habilitadas. El archivo se lee como UTF-8 y solo se escribe cuando cambia su contenido (por ejemplo, al añadir políticas nuevas desde el menú), siempre como UTF-8 con BOM. La opción "Ver configuración" del menú muestra el valor de cada clave y las diferencias con los perfiles.
+
+| Clave | Por defecto | Descripción |
+|---|---|---|
+| `EnforceMinimumPolicyValues` | `false` | Si está activado, se exige exactamente el valor del perfil. Si no, se aceptan los valores más estrictos (por ejemplo, una longitud mínima de contraseña mayor) y cualquiera de los valores permitidos. |
+| `TestOnlyEnabled` | `false` | Si está activado, `Test` solo comprueba las políticas habilitadas en `ScriptsEnabled`. Si no, comprueba todas las políticas (también las deshabilitadas) de los perfiles y grupos que figuran en `ScriptsEnabled`. |
+| `SaveResultsAsCSV` | `false` | Guarda en `Logs` un CSV con el resultado de cada comprobación, con la medida del ENS de cada política. |
+| `SaveEvidenceReport` | `true` | Guarda en `Logs` el informe de evidencias de cada comprobación y su hash (ver [Informe de evidencias](#informe-de-evidencias)). |
+| `StopOnProfileError` | `true` | Detiene la ejecución ante cualquier error en un perfil, grupo o política. Si está desactivado, se continúa con el resto y la ejecución termina con el código `3`. |
+| `MaxValidationIterations` | `5` | Número máximo de rondas para validar que todas las políticas se han aplicado o restaurado. |
+| `RemoveUnknownPrivilegeSetEntries` | `false` | En los derechos de usuario (`PrivilegeSet`), no tiene en cuenta en la comparación las cuentas o grupos cuyo nombre no se puede traducir a un SID. Si el resto de la lista coincide, la política se da por buena y esas entradas se mantienen; si no, al aplicarla se escribe la lista esperada, que ya no las incluye. Si está desactivado y hay alguna, se produce un error al comprobar la política (también en `Test`), que detiene la ejecución si `StopOnProfileError` está activado, y se indica que se active esta opción. |
+| `CreateRestorePoint` | `true` | Crea un punto de restauración del sistema antes de aplicar un perfil (ver [Simulación y protección del acceso](#simulación-y-protección-del-acceso)). |
+| `LegalNoticeCaption` | `""` | Título del aviso legal de inicio de sesión (ver [Aviso legal de inicio de sesión](#aviso-legal-de-inicio-de-sesión)). |
+| `LegalNoticeText` | `""` | Texto del aviso legal de inicio de sesión. |
+| `ScriptsEnabled` | Todas habilitadas | Políticas habilitadas, por perfil y grupo: `{ "<perfil>": { "<grupo>": { "<política>": true } } }`. `Set` solo aplica las habilitadas (`true`); `Restore` no la tiene en cuenta, porque se basa en el contenido de la copia. |
+
+Las claves desconocidas (por ejemplo, una mal escrita) se avisan al arrancar y no se tienen en cuenta, pero se conservan en el archivo. Las claves que faltan se añaden con su valor por defecto. Si el tipo de alguna no es válido (por ejemplo, un texto donde se espera `true` o `false`), la ejecución se detiene y el detalle queda en el registro.
+
+Al arrancar, se comparan las políticas de `ScriptsEnabled` con las de cada perfil: las políticas nuevas no se aplican, y los perfiles o grupos nuevos tampoco se comprueban, hasta que se añaden a la configuración (el menú ofrece hacerlo); las que ya no existen se muestran como diferencias.
+
+### Métodos de comparación
+
+Cada política indica en `ComparisonMethod` cómo se compara el valor del equipo con el valor esperado (`ExpectedValue`):
+
+| Método | Tipos | Cumple si el valor del equipo... |
+|---|---|---|
+| `AllowedValues` | `Registry`, `Security` | Está en `AllowedValues`. Con `EnforceMinimumPolicyValues`, debe ser exactamente `ExpectedValue`. Al aplicar, se escribe `ExpectedValue`. |
+| `LessOrEqual` | `Registry`, `Security` | Es menor o igual que `ExpectedValue` (y mayor o igual que `MinimumValue`, si se indica). Con `EnforceMinimumPolicyValues`, debe ser exactamente `ExpectedValue`. |
+| `GreaterOrEqual` | `Registry`, `Security` | Es mayor o igual que `ExpectedValue` (y menor o igual que `MaximumValue`, si se indica). Con `EnforceMinimumPolicyValues`, debe ser exactamente `ExpectedValue`. |
+| `ExactSet` | `Registry` | Contiene exactamente los mismos elementos que `ExpectedValue`, sin importar el orden ni los duplicados (valores de varias cadenas). |
+| `NotEmpty` | `Registry`, `Security` | No está vacío. Si lo está, se escribe `ExpectedValue` (lo usa el aviso legal cuando no se configura). |
+| `PrivilegeSet` | `Security` | Asigna el derecho de usuario exactamente a las cuentas o grupos de `ExpectedValue`, comparados por su SID. |
+
+Las políticas de tipo `Service` comparan el tipo de inicio del servicio con `ExpectedValue`, y las de tipo `Custom` implementan su propia comprobación.
 
 ---
 
@@ -327,16 +373,21 @@ Instalar la herramienta en `%ProgramFiles%` evita la mayoría de problemas, porq
 
 ## Orden de ejecución de grupos y políticas
 
-El orden lo define el archivo `Profiles/<Perfil>/profile.manifest.json`.  
-El manifest se sincroniza automáticamente: conserva el orden existente, añade nuevas entradas al final (orden alfabético entre nuevas) y elimina las que ya no existan.
+El archivo `Profiles/<Perfil>/profile.manifest.json` define qué políticas aplica el perfil y en qué orden. Cada política se busca primero en la carpeta del perfil y, si no está, en el catálogo (`Policies/`).
+
+- Las políticas propias del perfil que el manifest no incluye se añaden al final (en orden alfabético) y se guardan en el manifest.
+- Las políticas del manifest que no existen ni en el perfil ni en el catálogo se mantienen en el manifest, que es la lista de políticas que requiere el perfil. Al arrancar se muestra un aviso, y `Test` y `Set` se detienen con un error, porque la copia de la herramienta está incompleta. `Restore` no se detiene: se basa en el contenido de la copia, y las políticas que ya no existen se muestran como no restauradas.
+- El manifest solo se escribe cuando cambia su contenido.
 
 ---
 
 ## Cómo añadir nuevas políticas
 
+Consulta también [CONTRIBUTING.md](CONTRIBUTING.md), con el entorno de desarrollo y lo que hay que comprobar antes de enviar un cambio.
+
 1. Crear carpeta de perfil en `Profiles/` si es necesario. Su `profile.manifest.json` debe incluir `Baseline` con la guía (`Guide`), la categoría (`Category`, `MEDIA` o `ALTA`, que debe coincidir con el principio del nombre de la carpeta) y la información (`Information`) para las que está pensado.
-2. Crear carpeta de grupo dentro del perfil.
-3. Añadir script `.ps1` de la política dentro del grupo:
+2. Crear la carpeta del grupo en el catálogo (`Policies/`), si no existe.
+3. Añadir el script `.ps1` de la política en la carpeta del grupo. Si un perfil necesita otro valor, crear en `Profiles/<perfil>/<grupo>/` un archivo con el mismo nombre, que sustituye al del catálogo en ese perfil (debe tener el mismo `Name`, `Type` y `EnsMeasure`):
    - Si es un tipo soportado por `PolicyExecutor.ps1`, definir solo el objeto `$PolicyMeta`.
    - Si es un tipo nuevo, usar tipo `Custom` en `$PolicyMeta` e implementar funciones `Initialize-Policy`, `Test-Policy`, `Backup-Policy`, `Set-Policy`, `Restore-Policy` y `Assert-Policy`.
    - En los métodos de comparación `LessOrEqual` y `GreaterOrEqual` se pueden indicar las cotas opcionales `MinimumValue` y `MaximumValue`. Úsalas cuando un valor extremo desactive el control: por ejemplo, en `AccountLockoutThreshold` (`LessOrEqual 5`), el valor `0` significa "no bloquear nunca", así que se define `MinimumValue = 1`.
@@ -345,4 +396,13 @@ El manifest se sincroniza automáticamente: conserva el orden existente, añade 
    - Si al aplicarla conviene avisar de algo (por ejemplo, que se escribirá un valor genérico), definir `SetNotice` con el texto del aviso.
    - En una política `Custom` que no deba ajustarse automáticamente, definir `RequiresManualAction` y `ManualActionReason` en `$PolicyMeta` (y `ManualActionOnly = $true` cuando no haya nada que la herramienta pueda cambiar, para que no se planifique como un cambio). `Assert-Policy` debe comprobar el resultado real (en `Set`, que la política cumple; en `Restore`, que se ha recuperado el valor de la copia), no devolver siempre `$true`.
 4. Asegurar que el nombre del archivo coincide con `$PolicyMeta.Name`.
-5. Añadir la política al manifest `profile.manifest.json` para definir su orden.
+5. Añadir la política al manifest `profile.manifest.json` de cada perfil que deba aplicarla, en el orden en que debe ejecutarse. Un perfil de categoría o información superior debe incluir todas las políticas de los inferiores.
+6. Regenerar la tabla de políticas con `.\tools\Update-PolicyTable.ps1`.
+
+---
+
+## Desarrollo
+
+- Los cambios se describen en [CHANGELOG.md](CHANGELOG.md), y la versión de la herramienta, que sigue el [versionado semántico](https://semver.org/lang/es/), está en `Modules/Version.ps1`.
+- La integración continua (`.github/workflows/ci.yml`) ejecuta en cada cambio PSScriptAnalyzer (en PowerShell 7) y los tests de Pester en Windows PowerShell 5.1 y PowerShell 7.
+- [CONTRIBUTING.md](CONTRIBUTING.md) explica cómo preparar el entorno, ejecutar los tests, añadir políticas y crear el paquete de una versión con su hash (`tools/New-Release.ps1`).

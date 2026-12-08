@@ -127,7 +127,10 @@ function Get-ComputerManagement {
     $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
     if ($cs.PartOfDomain) { $result.Domain = "$($cs.Domain)" }
   }
-  catch { }
+  catch {
+    # Without WMI the domain is not reported; the other checks still run
+    Write-Verbose "No se ha podido consultar si el equipo está unido a un dominio: $_"
+  }
   # A computer joined to Microsoft Entra ID has its join information under CloudDomainJoin
   $joinInfo = 'HKLM:\SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo'
   if (Test-Path -LiteralPath $joinInfo) {

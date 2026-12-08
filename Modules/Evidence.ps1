@@ -7,6 +7,10 @@
 # signature (the permissions of the Logs folder protect the reports).
 ###############################################################################
 
+# The fingerprint covers the scripts of the shared catalog that the profile uses
+. "$PSScriptRoot\Catalog.ps1"
+. "$PSScriptRoot\Version.ps1"
+
 # Returns the commit of the tool when it runs from a git clone, or $null. git does not need to be installed
 function Get-WinEnsCommit {
   param(
@@ -34,7 +38,10 @@ function Get-WinEnsCommit {
       }
     }
   }
-  catch { }
+  catch {
+    # Without a readable clone the report records no commit
+    Write-Verbose "No se ha podido leer el commit de la herramienta: $_"
+  }
   return $null
 }
 
@@ -60,12 +67,18 @@ function Get-TextSha256 {
 function Get-ProfileFingerprint {
   param(
     [Parameter(Mandatory = $true)]
-    [string]$ProfilePath
+    [string]$ProfilePath,
+    # Shared catalog of policies; by default, the Policies folder next to the Profiles folder
+    [Parameter()]
+    [string]$CatalogPath
   )
   $root = (Resolve-Path -LiteralPath $ProfilePath).Path.TrimEnd('\')
-  [string[]]$fileLines = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.ps1' | ForEach-Object {
-      $text = [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
-      "$($_.FullName.Substring($root.Length + 1).Replace('\', '/').ToLowerInvariant()) $(Get-TextSha256 -Text $text)"
+  if (-not $CatalogPath) { $CatalogPath = Join-Path (Split-Path -Path (Split-Path -Path $root -Parent) -Parent) 'Policies' }
+  $list = Get-ProfilePolicyList -ProfilePath $root -CatalogPath $CatalogPath
+  # Script of each executed policy, from the profile or from the catalog
+  [string[]]$fileLines = @($list.Scripts | ForEach-Object {
+      $text = [System.IO.File]::ReadAllText($_.Path, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+      "$("$($_.Group)/$($_.Policy)".ToLowerInvariant()) $($_.Source.ToLowerInvariant()) $(Get-TextSha256 -Text $text)"
     })
   # Ordinal sort: the order must not depend on the regional settings nor on the version of PowerShell
   [System.Array]::Sort($fileLines, [System.StringComparer]::Ordinal)
@@ -155,6 +168,7 @@ function New-EvidenceReport {
     Format        = 1
     Tool          = [ordered]@{
       Name               = 'WIN-ENS'
+      Version            = Get-WinEnsVersion
       Commit             = Get-WinEnsCommit
       ProfileFingerprint = $(try { Get-ProfileFingerprint -ProfilePath $ProfilePath } catch { $null })
     }

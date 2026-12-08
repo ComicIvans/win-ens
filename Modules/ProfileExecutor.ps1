@@ -267,6 +267,15 @@ function Invoke-Profile {
     }
   }
   else {
+    # The manifest is the list of policies the profile requires: if any of them is missing (an incomplete copy of the
+    # tool), the result and the evidence report would leave it out, and a Test could end as compliant
+    $missingPolicies = @(if ($profileManifest -and $profileManifest.PSObject.Properties['Missing']) { @($profileManifest.Missing) | Where-Object { $_ } })
+    if ($missingPolicies.Count -gt 0) {
+      $ProfileInfo.Status = 'Cancelled'
+      Save-GlobalInfo
+      Exit-WithError "[$ProfileName] Faltan $($missingPolicies.Count) políticas del perfil, que no existen ni en el perfil ni en el catálogo de políticas ($($missingPolicies -join ', ')). La copia de la herramienta está incompleta: vuelve a descargarla."
+      return
+    }
     $groups = @(if ($profileManifest -and $profileManifest.Groups) { $profileManifest.Groups })
   }
 
@@ -607,20 +616,20 @@ function Invoke-Group {
 
   switch ($Action) {
     "Initialize" {
-      $groupPath = Join-Path $ProfilePath "$GroupName"
-      if (-not (Test-SafeName $GroupName) -or -not (Test-Path -LiteralPath $groupPath -PathType Container)) {
+      # The group exists in the shared catalog or among the profile's own policies
+      if (-not (Test-SafeName $GroupName) -or -not (Test-PolicyGroup -ProfileName $ProfileName -GroupName $GroupName -ProfilePath $ProfilePath)) {
         if ($Global:Info.Action -eq "Restore") {
           # The group is in the backup but no longer in the profile: report its policies instead of ignoring them
           foreach ($policyName in @($Manifest.Policies)) {
-            Add-ManualAction -GroupName $GroupName -PolicyName "$policyName" -Reason "El grupo ya no existe en el perfil, por lo que la política no se puede restaurar."
+            Add-ManualAction -GroupName $GroupName -PolicyName "$policyName" -Reason "El grupo ya no existe ni en el perfil ni en el catálogo de políticas, por lo que la política no se puede restaurar."
           }
-          Show-Warning "[$GroupName] El grupo ya no existe en el perfil, por lo que sus políticas no se pueden restaurar."
+          Show-Warning "[$GroupName] El grupo ya no existe ni en el perfil ni en el catálogo de políticas, por lo que sus políticas no se pueden restaurar."
           $GroupMeta.GroupInfo.Status = 'Skipped'
           $GroupMeta.ShouldExecute = $false
           Save-GlobalInfo
           return
         }
-        Exit-WithError "[$GroupName] Carpeta del grupo no encontrada."
+        Exit-WithError "[$GroupName] El grupo no existe ni en el perfil ni en el catálogo de políticas."
         return
       }
 
@@ -641,8 +650,9 @@ function Invoke-Group {
       $manifestPolicies = @()
       if ($Manifest -and $Manifest.Policies) { $manifestPolicies = @($Manifest.Policies) }
       foreach ($p in $manifestPolicies) {
-        $policyPath = Join-Path $groupPath ($p + '.ps1')
-        $policyScripts.Add([PSCustomObject]@{ BaseName = $p; FullName = $policyPath })
+        # The profile's own script, or the one of the shared catalog ($null if neither exists)
+        $resolved = if (Test-SafeName "$p") { Resolve-PolicyScript -ProfileName $ProfileName -GroupName $GroupName -PolicyName "$p" -ProfilePath $ProfilePath } else { $null }
+        $policyScripts.Add([PSCustomObject]@{ BaseName = $p; FullName = $(if ($resolved) { $resolved.Path } else { $null }) })
       }
 
       if ($Global:Info.Action -eq "Set" -or ($Global:Info.Action -eq "Test" -and $Global:Config.TestOnlyEnabled)) {
@@ -703,7 +713,7 @@ function Invoke-Group {
           $GroupMeta.GroupInfo.Policies += $PolicyInfo
           $PolicyInfo.Status = 'Loading'
           Save-GlobalInfo
-        
+
           # Skip if the policy is not enabled in the configuration or if the backup does not contain the policy
           if ($Global:Info.Action -eq "Test" -and $Global:Config.TestOnlyEnabled -and $Global:Config.ScriptsEnabled[$ProfileName][$GroupName][$PolicyInfo.Name] -ne $true) {
             $PolicyInfo.Status = 'Skipped'
@@ -723,11 +733,15 @@ function Invoke-Group {
             Save-GlobalInfo
             continue
           }
-          elseif ($Global:Info.Action -eq "Restore" -and (-not (Test-SafeName $PolicyInfo.Name) -or -not (Test-Path -LiteralPath $script.FullName -PathType Leaf))) {
+          elseif ($Global:Info.Action -eq "Restore" -and (-not (Test-SafeName $PolicyInfo.Name) -or -not $script.FullName)) {
             # The policy is in the backup but its script no longer exists: it cannot be restored, and must not be ignored silently
             $PolicyInfo.Status = 'Skipped'
-            Add-ManualAction -GroupName $GroupName -PolicyName $PolicyInfo.Name -Reason "La política ya no existe en el perfil, por lo que no se puede restaurar."
-            Show-Warning "[$GroupName] [$($PolicyInfo.Name)] La política ya no existe en el perfil, por lo que no se puede restaurar."
+            Add-ManualAction -GroupName $GroupName -PolicyName $PolicyInfo.Name -Reason "La política ya no existe ni en el perfil ni en el catálogo de políticas, por lo que no se puede restaurar."
+            Show-Warning "[$GroupName] [$($PolicyInfo.Name)] La política ya no existe ni en el perfil ni en el catálogo de políticas, por lo que no se puede restaurar."
+            continue
+          }
+          elseif (-not $script.FullName) {
+            Exit-WithError "[$GroupName] [$($PolicyInfo.Name)] No se ha encontrado el archivo de la política ni en el perfil ni en el catálogo de políticas."
             continue
           }
 
@@ -759,7 +773,7 @@ function Invoke-Group {
             }
 
             $TypePolicyMetaTemplate = (Get-Variable -Name $dynamicTemplateName -ErrorAction Stop).Value
-        
+
             if (-not (Test-ObjectStructure -Template $TypePolicyMetaTemplate -Target $PolicyMeta -AllowAdditionalProperties)) {
               Exit-WithError "[$GroupName] [$($PolicyInfo.Name)] La estructura del objeto de metadatos de la política no es válida, para más información, consulta los registros."
               continue
@@ -786,7 +800,7 @@ function Invoke-Group {
 
           $Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name] = $PolicyMeta
           Remove-Variable -Name PolicyMeta -ErrorAction SilentlyContinue
-        
+
           $PolicyInfo.Status = 'Loaded'
           Save-GlobalInfo
         }
@@ -867,8 +881,8 @@ function Invoke-Group {
       Show-Info -Message "[$GroupName] [$($PolicyInfo.Name)] Ejecutando acción '$Action'..." -NoConsole
 
       if ($Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name].Type -eq "Custom") {
-        # Load custom functions
-        $scriptPath = Join-Path $ProfilePath "$GroupName\$($PolicyInfo.Name).ps1"
+        # Load custom functions, from the same script that defined the policy (the profile's own or the catalog's)
+        $scriptPath = (Resolve-PolicyScript -ProfileName $ProfileName -GroupName $GroupName -PolicyName $PolicyInfo.Name -ProfilePath $ProfilePath).Path
         . $scriptPath
       }
       $PolicyMeta = $Global:PolicyMetaStore[$GroupName][$PolicyInfo.Name]

@@ -1,20 +1,32 @@
 ###############################################################################
 # Profiles.Tests.ps1
-# Pester 5+ tests that check the shipped policies against the engine's validators,
-# so that a policy cannot be impossible to apply or to validate.
+# Pester 5+ tests that check the shipped policies (the shared catalog and the
+# profiles' own files) against the engine's validators, so that a policy cannot
+# be impossible to apply or to validate, and that check what each profile uses.
 # Run with: Invoke-Pester -Path .\tests
 ###############################################################################
 
 BeforeAll {
   . (Join-Path $PSScriptRoot '..\Modules\PolicyExecutor.ps1')
   . (Join-Path $PSScriptRoot '..\Modules\BackupStore.ps1')
+  . (Join-Path $PSScriptRoot '..\Modules\Catalog.ps1')
+
+  $Script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+  $Script:PolicyFiles = @(Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Policies'), (Join-Path $Script:RepoRoot 'Profiles') -Recurse -Filter '*.ps1')
 
   # Loads the $PolicyMeta of every policy file in a child scope
-  $Script:Policies = foreach ($file in Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter '*.ps1') {
+  $Script:Policies = foreach ($file in $Script:PolicyFiles) {
     $meta = & { param($Path) . $Path; $PolicyMeta } $file.FullName
     if ($meta) {
-      [PSCustomObject]@{ File = $file.FullName.Substring($file.FullName.IndexOf('Profiles')); Meta = $meta }
+      [PSCustomObject]@{ File = $file.FullName.Substring($Script:RepoRoot.Length + 1); Meta = $meta }
     }
+  }
+
+  # Policies each profile executes, as group/policy
+  $Script:ProfileSets = @{}
+  foreach ($dir in Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Profiles') -Directory) {
+    $list = Get-ProfilePolicyList -ProfilePath $dir.FullName
+    $Script:ProfileSets[$dir.Name] = @($list.Scripts | ForEach-Object { "$($_.Group)/$($_.Policy)" })
   }
 
   $Script:SupportedAreas = @('Privilege Rights', 'System Access', 'Event Audit', 'Registry Values', 'Kerberos Policy', 'System Log', 'Security Log', 'Application Log')
@@ -64,7 +76,7 @@ Describe 'Shipped policies' {
   }
 
   It 'have group and policy names that backups accept' {
-    $failures = Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter '*.ps1' |
+    $failures = $Script:PolicyFiles |
       Where-Object { -not (Test-SafeName $_.BaseName) -or -not (Test-SafeName $_.Directory.Name) -or -not (Test-SafeName $_.Directory.Parent.Name) } |
       ForEach-Object { $_.FullName }
     $failures | Should -BeNullOrEmpty
@@ -93,14 +105,56 @@ Describe 'Shipped policies' {
     $failures | Should -BeNullOrEmpty
   }
 
+  It 'name each policy like its file' {
+    $failures = $Script:Policies | Where-Object { $_.Meta.Name -ne [System.IO.Path]::GetFileNameWithoutExtension($_.File) } | ForEach-Object { $_.File }
+    $failures | Should -BeNullOrEmpty
+  }
+
   It 'give a policy the same ENS measure in every profile' {
     $failures = $Script:Policies | Group-Object { $_.Meta.Name } | Where-Object { @($_.Group.Meta.EnsMeasure | Select-Object -Unique).Count -gt 1 } |
       ForEach-Object { "$($_.Name): $(@($_.Group.Meta.EnsMeasure | Select-Object -Unique) -join ', ')" }
     $failures | Should -BeNullOrEmpty
   }
 
+  It 'find every policy that a profile manifest lists, in the profile or in the catalog' {
+    $failures = foreach ($dir in Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Profiles') -Directory) {
+      (Get-ProfilePolicyList -ProfilePath $dir.FullName).Missing | ForEach-Object { "$($dir.Name): $_" }
+    }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'only keep in the catalog policies that some profile uses' {
+    $used = @($Script:ProfileSets.Values | ForEach-Object { $_ })
+    $failures = Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Policies') -Recurse -Filter '*.ps1' |
+      ForEach-Object { "$($_.Directory.Name)/$($_.BaseName)" } | Where-Object { $_ -notin $used }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'only replace a policy of the catalog with one of the same type and ENS measure' {
+    $failures = foreach ($file in Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Profiles') -Recurse -Filter '*.ps1') {
+      $shared = Join-Path $Script:RepoRoot "Policies\$($file.Directory.Name)\$($file.Name)"
+      if (Test-Path -LiteralPath $shared) {
+        $own = & { param($Path) . $Path; $PolicyMeta } $file.FullName
+        $catalog = & { param($Path) . $Path; $PolicyMeta } $shared
+        if ($own.Type -ne $catalog.Type -or $own.EnsMeasure -ne $catalog.EnsMeasure -or $own.Name -ne $catalog.Name) { $file.FullName }
+      }
+    }
+    $failures | Should -BeNullOrEmpty
+  }
+
+  It 'apply in each profile at least the policies of the profiles below it (<Lower> in <Higher>)' -ForEach @(
+    @{ Lower = 'Media_Estandar'; Higher = 'Media_UsoOficial' }
+    @{ Lower = 'Media_UsoOficial'; Higher = 'Alta_UsoOficial' }
+    @{ Lower = 'Media_Estandar'; Higher = 'Alta_UsoOficial' }
+  ) {
+    # Both profiles must exist, or the comparison would pass without checking anything
+    @($Script:ProfileSets[$Lower]).Count | Should -BeGreaterThan 0
+    @($Script:ProfileSets[$Higher]).Count | Should -BeGreaterThan 0
+    $Script:ProfileSets[$Lower] | Where-Object { $_ -notin $Script:ProfileSets[$Higher] } | Should -BeNullOrEmpty
+  }
+
   It 'state the guide, category and information each profile follows' {
-    $failures = foreach ($dir in Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Directory) {
+    $failures = foreach ($dir in Get-ChildItem -Path (Join-Path $Script:RepoRoot 'Profiles') -Directory) {
       $manifest = Get-Content -LiteralPath (Join-Path $dir.FullName 'profile.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
       if (-not $manifest.Baseline -or $manifest.Baseline.Guide -notmatch '\ACCN-STIC-' -or $manifest.Baseline.Category -notin @('MEDIA', 'ALTA') -or -not $manifest.Baseline.Information) { $dir.Name }
       elseif (-not $dir.Name.StartsWith($manifest.Baseline.Category, [System.StringComparison]::OrdinalIgnoreCase)) { "$($dir.Name): category $($manifest.Baseline.Category)" }

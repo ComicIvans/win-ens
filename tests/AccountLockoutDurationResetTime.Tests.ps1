@@ -1,11 +1,11 @@
 ###############################################################################
 # AccountLockoutDurationResetTime.Tests.ps1
-# Pester 5+ tests for the custom account lockout policy (same file in every profile).
+# Pester 5+ tests for the custom account lockout policy (shared catalog).
 # Run with: Invoke-Pester -Path .\tests
 ###############################################################################
 
 BeforeDiscovery {
-  $policyFiles = Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter 'AccountLockoutDurationResetTime.ps1' |
+  $policyFiles = Get-ChildItem -Path (Join-Path $PSScriptRoot '..\Policies'), (Join-Path $PSScriptRoot '..\Profiles') -Recurse -Filter 'AccountLockoutDurationResetTime.ps1' |
     ForEach-Object { @{ Path = $_.FullName; ProfileName = $_.Directory.Parent.Name } }
 }
 
