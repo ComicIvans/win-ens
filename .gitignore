@@ -1,5 +1,7 @@
-Backups/*
-Logs/*
+# Data of the tool: whole folders, so that git does not try to read them (they have a protected ACL)
+Backups/
+Logs/
+Temp/
 config.json
-Temp/*
+config.json.bak
 dist/*

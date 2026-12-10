@@ -8,12 +8,12 @@
   Severity     = @('Error', 'Warning', 'Information')
   ExcludeRules = @(
     # Same exclusions as the tool
-    'PSAvoidGlobalVars'
     'PSUseDeclaredVarsMoreThanAssignments'
     'PSAvoidUsingWriteHost'
     'PSUseSingularNouns'
     'PSUseShouldProcessForStateChangingFunctions'
-    # Stubs of the tool's functions copy their parameters, so that calls bind as in the real function, but ignore them
+    # Mocks of the tool's functions declare their parameters, so that calls bind as in the real function, but ignore
+    # them
     'PSReviewUnusedParameter'
     # Some tests replace Write-Host to keep the output of the engine out of the test results
     'PSAvoidOverwritingBuiltInCmdlets'

@@ -24,10 +24,10 @@ try {
   if ($status.Count -gt 0) { throw 'Hay cambios sin confirmar o archivos nuevos sin añadir. Haz un commit (o bórralos) antes de crear el paquete.' }
 
   # The version and the changelog are read from the commit that is archived
-  $versionFile = (git show HEAD:Modules/Version.ps1) -join "`n"
-  if ($LASTEXITCODE -ne 0) { throw 'El último commit no contiene Modules/Version.ps1.' }
+  $versionFile = (git show HEAD:Modules/WinEns/Private/Version.ps1) -join "`n"
+  if ($LASTEXITCODE -ne 0) { throw 'El último commit no contiene Modules/WinEns/Private/Version.ps1.' }
   $match = [regex]::Match($versionFile, "return\s+'(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)'")
-  if (-not $match.Success) { throw 'No se ha encontrado la versión en Modules/Version.ps1.' }
+  if (-not $match.Success) { throw 'No se ha encontrado la versión en Modules/WinEns/Private/Version.ps1.' }
   $version = $match.Groups[1].Value
   $changelog = (git show HEAD:CHANGELOG.md) -join "`n"
   if ($LASTEXITCODE -ne 0) { throw 'El último commit no contiene CHANGELOG.md.' }

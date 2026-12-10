@@ -1,0 +1,18 @@
+﻿###############################################################################
+# UAC_AdminPromptBehavior.psd1
+# Control de cuentas de usuario: comportamiento de la petición de elevación
+# para los administradores en Modo de aprobación de administrador
+###############################################################################
+
+@{
+  Name             = 'UAC_AdminPromptBehavior'
+  Description      = 'Control de cuentas de usuario: comportamiento de la petición de elevación para los administradores en Modo de aprobación de administrador'
+  Type             = 'Registry'
+  EnsMeasure       = 'op.acc.4'
+  Path             = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+  Property         = 'ConsentPromptBehaviorAdmin'
+  ExpectedValue    = 2
+  ValueKind        = 'DWord'
+  ComparisonMethod = 'AllowedValues'
+  AllowedValues    = @(1, 2)
+}

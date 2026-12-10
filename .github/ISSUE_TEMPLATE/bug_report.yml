@@ -1,0 +1,115 @@
+name: Informe de error
+description: WIN-ENS no funciona como se espera (un error, un resultado incorrecto, un valor que no se aplica o no se restaura).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por avisar del error. Antes de rellenar el formulario:
+
+        - **Si es una vulnerabilidad, no abras una incidencia pública.** Infórmala de forma privada con la opción **"Report a vulnerability"** de la pestaña **Security** del repositorio, como explica [SECURITY.md](https://github.com/ComicIvans/win-ens/blob/master/SECURITY.md).
+        - **No adjuntes sin revisarlos** las copias de seguridad (`Backups`), el JSON de la ejecución (`Logs\<fecha>.json`), el informe de evidencias, el CSV de resultados ni el registro completo. Contienen el nombre del equipo, su `MachineId`, la cuenta y el SID del operador, nombres de cuentas locales y la configuración de seguridad del equipo. Copia solo las líneas que hagan falta y quita esos datos.
+        - Comprueba que el error sigue ocurriendo con la última versión.
+  - type: input
+    id: version
+    attributes:
+      label: Versión de WIN-ENS
+      description: 'Aparece en la primera línea del registro (`Logs\<fecha>.log`; copia solo el número de versión) o en CHANGELOG.md. También se obtiene con `Import-Module .\Modules\WinEns\WinEns.psd1; Get-WinEnsVersion`, en una sesión sin elevar. Si usas una copia de git, añade el commit.'
+      placeholder: "3.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Edición y compilación de Windows
+      description: "Por ejemplo, con `Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | Select-Object EditionID, DisplayVersion, CurrentBuild, UBR`."
+      placeholder: "Windows 11 Pro 24H2, compilación 26100.4351"
+    validations:
+      required: true
+  - type: dropdown
+    id: powershell
+    attributes:
+      label: PowerShell
+      description: "La versión exacta está en `$PSVersionTable.PSVersion`."
+      options:
+        - Windows PowerShell 5.1
+        - PowerShell 7
+    validations:
+      required: true
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Perfil
+      options:
+        - ENS_599AB25
+        - Media_Estandar
+        - Media_UsoOficial
+        - Alta_UsoOficial
+        - Un perfil propio
+        - No depende del perfil
+    validations:
+      required: true
+  - type: dropdown
+    id: action
+    attributes:
+      label: Acción
+      options:
+        - Test (comprobar)
+        - Simulación (-WhatIf)
+        - Set (aplicar)
+        - Restore o RestoreLast (restaurar)
+        - Ver configuración
+        - Otra (indícala en la descripción)
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Forma de ejecución
+      options:
+        - Menú interactivo
+        - Línea de comandos (-Action)
+    validations:
+      required: true
+  - type: input
+    id: exit-code
+    attributes:
+      label: Código de salida
+      description: "Solo si la ejecución terminó (`$LASTEXITCODE` tras ejecutar `Main.ps1`)."
+      placeholder: "2"
+  - type: textarea
+    id: description
+    attributes:
+      label: Qué ha pasado
+      description: Qué hiciste, qué esperabas que pasara y qué pasó. Si afecta a una política concreta, indica su nombre.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Cómo reproducirlo
+      description: Los pasos o la línea de comandos que usaste (sin rutas que contengan tu nombre de usuario).
+      placeholder: |
+        1. .\Main.ps1 -Action Test -ProfileName ENS_599AB25
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Líneas del registro
+      description: "Las líneas del registro (`Logs\\<fecha>.log`) relacionadas con el error, **sin** nombres de equipo, usuarios, SID, `MachineId` ni rutas con tu nombre de usuario."
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuración que influye
+      description: "Si el error depende de `config.json`, las claves que influyen y sus valores (sin el texto del aviso legal, nombres de cuentas ni otros datos de tu organización)."
+      render: json
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Comprobaciones
+      options:
+        - label: No es una vulnerabilidad de seguridad (las vulnerabilidades se informan de forma privada).
+          required: true
+        - label: He quitado los datos personales y del equipo de lo que adjunto, y no adjunto copias de seguridad, el JSON de la ejecución ni informes de evidencias sin revisarlos.
+          required: true

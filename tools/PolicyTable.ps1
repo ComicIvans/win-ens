@@ -7,20 +7,9 @@
 # is up to date. Use Update-PolicyTable.ps1 to write it.
 ###############################################################################
 
-. (Join-Path $PSScriptRoot '..\Modules\Catalog.ps1')
-
-# Loads the $PolicyMeta of a policy file in a child scope, with the default configuration (no legal notice set)
-function Get-PolicyTableMeta {
-  param([Parameter(Mandatory = $true)][string]$Path)
-  $previous = Get-Variable -Name Config -Scope Global -ValueOnly -ErrorAction SilentlyContinue
-  try {
-    $Global:Config = [PSCustomObject]@{ LegalNoticeCaption = ''; LegalNoticeText = ''; EnforceMinimumPolicyValues = $false }
-    return (& { param($File) $PolicyMeta = $null; . $File; $PolicyMeta } $Path)
-  }
-  finally {
-    $Global:Config = $previous
-  }
-}
+# Function files of the module, dot-sourced on their own (they do not need the module to be loaded)
+. (Join-Path $PSScriptRoot '..\Modules\WinEns\Private\Strict.ps1')
+. (Join-Path $PSScriptRoot '..\Modules\WinEns\Private\Catalog.ps1')
 
 # Text of a value, the same in every version of PowerShell and regional settings
 function Format-PolicyTableValue {
@@ -36,34 +25,77 @@ function Format-PolicyTableValue {
   return "$Value"
 }
 
-# Expected value of a policy as shown in the table
+# Expected value of a policy as shown in the table. A registry policy that needs its key (RequireExistingKey) says so.
+# The optional members of the metadata are read with Get-PropertyValue, so that it also works under Set-StrictMode
 function Get-PolicyTableExpected {
   param([Parameter(Mandatory = $true)][object]$Meta)
-  if ($Meta.Type -eq 'Custom') { return 'Comprobación propia (ver el archivo)' }
-  $expected = Format-PolicyTableValue $Meta.ExpectedValue
-  switch ($Meta.ComparisonMethod) {
+  $text = Get-PolicyTableExpectedText -Meta $Meta
+  if ((Get-PropertyValue $Meta 'RequireExistingKey') -eq $true) { return "$text (solo si existe la clave)" }
+  return $text
+}
+
+# Expected value of a policy as shown in the table, by its comparison method
+function Get-PolicyTableExpectedText {
+  param([Parameter(Mandatory = $true)][object]$Meta)
+  if ((Get-PropertyValue $Meta 'Type') -eq 'Custom') { return 'Comprobación propia (ver el archivo)' }
+  # Assigned before formatting it, so that an array (even an empty one) is formatted as a whole
+  $expectedValue = Get-PropertyValue $Meta 'ExpectedValue'
+  $expected = Format-PolicyTableValue $expectedValue
+  switch (Get-PropertyValue $Meta 'ComparisonMethod') {
     'LessOrEqual' {
-      $min = if ($null -ne $Meta.MinimumValue) { Format-PolicyTableValue $Meta.MinimumValue } else { $null }
+      $minimumValue = Get-PropertyValue $Meta 'MinimumValue'
+      $min = if ($null -ne $minimumValue) { Format-PolicyTableValue $minimumValue } else { $null }
       if ($min) { return "entre ``$min`` y ``$expected``" }
       return "``$expected`` o menos"
     }
     'GreaterOrEqual' {
-      $max = if ($null -ne $Meta.MaximumValue) { Format-PolicyTableValue $Meta.MaximumValue } else { $null }
+      $maximumValue = Get-PropertyValue $Meta 'MaximumValue'
+      $max = if ($null -ne $maximumValue) { Format-PolicyTableValue $maximumValue } else { $null }
       if ($max) { return "entre ``$expected`` y ``$max``" }
       return "``$expected`` o más"
     }
     'AllowedValues' {
-      $allowed = @($Meta.AllowedValues | ForEach-Object { "``$(Format-PolicyTableValue $_)``" })
+      $allowedValues = Get-PropertyValue $Meta 'AllowedValues'
+      $allowed = @($allowedValues | ForEach-Object { "``$(Format-PolicyTableValue $_)``" })
       if ($allowed.Count -gt 1) { return "``$expected`` (se aceptan $($allowed -join ', '))" }
       return "``$expected``"
     }
     'NotEmpty' {
       # A long default text (the legal notice) is not repeated in the table
-      if ($expected.Length -gt 40) { return 'Cualquier texto no vacío (si no hay ninguno, se escribe uno genérico)' }
+      if (([string]$expected).Length -gt 40) { return 'Cualquier texto no vacío (si no hay ninguno, se escribe uno genérico)' }
       return "Cualquier texto no vacío (si no hay ninguno, ``$expected``)"
     }
+    'AuditSetting' {
+      $auditTexts = @{ NoAuditing = 'Sin auditoría'; Success = 'Aciertos'; Failure = 'Errores'; SuccessAndFailure = 'Aciertos y errores' }
+      if ($auditTexts.ContainsKey("$expected")) { return $auditTexts["$expected"] }
+      return "``$expected``"
+    }
+    'Absent' {
+      $kindText = switch ("$(Get-PropertyValue $Meta 'Kind')") {
+        'AppxPackage' { 'Ninguna aplicación' }
+        'Capability' { 'Ninguna capacidad' }
+        default { 'Ningún componente' }
+      }
+      return "$kindText que coincida con ``$(Get-PropertyValue $Meta 'Pattern')``"
+    }
+    'KeepOnly' {
+      $kept = @($expectedValue | ForEach-Object { "``$(Format-PolicyTableValue $_)``" })
+      if ($kept.Count -eq 0) { return 'Ninguna característica opcional habilitada' }
+      return "Solo habilitadas: $($kept -join ', ')"
+    }
+    'SecurityDescriptor' {
+      $modeText = switch ("$(Get-PropertyValue $Meta 'Mode')") {
+        '0' { 'se propaga a los elementos que contiene' }
+        '1' { 'reemplaza los permisos de los elementos que contiene' }
+        '2' { 'no permite reemplazar sus permisos' }
+        default { $null }
+      }
+      $pathText = "Permisos de ``$(Get-PropertyValue $Meta 'Path')``: ``$expected``"
+      if ($modeText) { return "$pathText ($modeText)" }
+      return $pathText
+    }
     default {
-      if ($Meta.Type -eq 'Service') { return "Inicio ``$expected``" }
+      if ((Get-PropertyValue $Meta 'Type') -eq 'Service') { return "Inicio ``$expected``" }
       return "``$expected``"
     }
   }
@@ -101,27 +133,38 @@ function Get-PolicyTableMarkdown {
 
   [void]$sb.Append("| Perfil | Guía | Categoría | Información | Políticas |$nl|---|---|---|---|---:|$nl")
   foreach ($name in $profileNames) {
-    $baseline = $lists[$name].Manifest.Baseline
-    [void]$sb.Append("| $name | $($baseline.Guide) | $($baseline.Category) | $($baseline.Information) | $(@($lists[$name].Scripts).Count) |$nl")
+    $manifest = $lists[$name].Manifest
+    $baseline = Get-PropertyValue $manifest 'Baseline'
+    # A profile of a previous guide is marked next to its guide
+    $guide = "$(Get-PropertyValue $baseline 'Guide')"
+    if ((Get-PropertyValue $manifest 'Legacy') -eq $true) { $guide = "$guide (heredado)".Trim() }
+    [void]$sb.Append("| $name | $guide | $(Get-PropertyValue $baseline 'Category') | $(Get-PropertyValue $baseline 'Information') | $(@($lists[$name].Scripts).Count) |$nl")
   }
   [void]$sb.Append($nl)
 
   [string[]]$groups = @(Get-ChildItem -LiteralPath $catalogPath -Directory | ForEach-Object { $_.Name })
   [System.Array]::Sort($groups, [System.StringComparer]::Ordinal)
   foreach ($group in $groups) {
-    [string[]]$policies = @(Get-ChildItem -LiteralPath (Join-Path $catalogPath $group) -File -Filter '*.ps1' | ForEach-Object { $_.BaseName })
+    # Files of the group (.psd1 data policies and .ps1 Custom policies) by policy name. Get-PolicyFiles throws if a
+    # policy is defined by both files
+    $files = @{}
+    $groupFiles = Get-PolicyFiles -FolderPath (Join-Path $catalogPath $group)
+    foreach ($file in $groupFiles) { $files[$file.BaseName] = $file.FullName }
+    [string[]]$policies = @($files.Keys)
     [System.Array]::Sort($policies, [System.StringComparer]::Ordinal)
     [void]$sb.Append("## $group$nl$nl")
     [void]$sb.Append("| Política | Descripción | Medida ENS | Valor esperado | $($profileNames -join ' | ') |$nl")
     [void]$sb.Append("|---|---|---|---|$(@($profileNames | ForEach-Object { ':---:' }) -join '|')|$nl")
     $notes = New-Object System.Collections.Generic.List[string]
     foreach ($policy in $policies) {
-      $meta = Get-PolicyTableMeta -Path (Join-Path $catalogPath "$group\$policy.ps1")
+      # Read with the default configuration (no config.json): the legal notice shows its generic text
+      $meta = Import-PolicyDefinition -Path $files[$policy]
       $marks = foreach ($name in $profileNames) {
-        $script = @($lists[$name].Scripts | Where-Object { $_.Group -eq $group -and $_.Policy -eq $policy })[0]
-        if (-not $script) { '' }
-        elseif ($script.Source -eq 'Profile') {
-          $own = Get-PolicyTableMeta -Path $script.Path
+        $found = @($lists[$name].Scripts | Where-Object { $_.Group -eq $group -and $_.Policy -eq $policy })
+        $resolved = if ($found.Count -gt 0) { $found[0] } else { $null }
+        if (-not $resolved) { '' }
+        elseif ($resolved.Source -eq 'Profile') {
+          $own = Import-PolicyDefinition -Path $resolved.Path
           $notes.Add("- ``$policy``: el perfil $name usa su propio archivo, con el valor esperado $(Get-PolicyTableExpected -Meta $own).")
           'Sí (propio)'
         }
@@ -138,7 +181,7 @@ function Get-PolicyTableMarkdown {
 
   # Policies that only a profile defines
   [string[]]$own = @(foreach ($name in $profileNames) {
-      @($lists[$name].Scripts | Where-Object { $_.Source -eq 'Profile' -and -not (Test-Path -LiteralPath (Join-Path $catalogPath "$($_.Group)\$($_.Policy).ps1")) } |
+      @($lists[$name].Scripts | Where-Object { $_.Source -eq 'Profile' -and -not (Find-PolicyFile -FolderPath (Join-Path $catalogPath $_.Group) -PolicyName $_.Policy) } |
         ForEach-Object { "- $($name): ``$($_.Group)/$($_.Policy)``" })
     })
   [System.Array]::Sort($own, [System.StringComparer]::Ordinal)

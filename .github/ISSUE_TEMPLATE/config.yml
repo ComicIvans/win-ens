@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Informar de una vulnerabilidad
+    url: https://github.com/ComicIvans/win-ens/security/advisories/new
+    about: Las vulnerabilidades se informan de forma privada, nunca en una incidencia pública.
+  - name: Política de seguridad
+    url: https://github.com/ComicIvans/win-ens/blob/master/SECURITY.md
+    about: Qué entra en el alcance y qué información incluir en el aviso.

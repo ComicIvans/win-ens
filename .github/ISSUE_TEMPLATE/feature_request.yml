@@ -1,0 +1,65 @@
+name: Propuesta de mejora o de política
+description: Propón una política nueva, un cambio en el valor de una política o una mejora de la herramienta.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por la propuesta. Si es un fallo de seguridad, no la abras aquí: sigue [SECURITY.md](https://github.com/ComicIvans/win-ens/blob/master/SECURITY.md).
+
+        **No pegues texto de las guías CCN-STIC ni de sus paquetes de configuración** (su licencia, CC BY-NC-ND, no permite distribuir obras derivadas). Basta con el nombre del ajuste, el valor y el apartado de la guía. Más detalles en [CONTRIBUTING.md](https://github.com/ComicIvans/win-ens/blob/master/CONTRIBUTING.md#material-del-ccn).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Tipo de propuesta
+      options:
+        - Política nueva
+        - Cambio en el valor o el comportamiento de una política
+        - Mejora de la herramienta (motor, informes, copias, línea de comandos)
+        - Documentación
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Propuesta
+      description: Qué propones y por qué es necesario.
+    validations:
+      required: true
+  - type: textarea
+    id: setting
+    attributes:
+      label: Ajuste de Windows
+      description: "Para una política: el ajuste (ruta y nombre del valor del registro, ajuste de seguridad, servicio, permiso, componente o subcategoría de auditoría) y el valor esperado. Si es una política existente, indica su nombre y el valor actual."
+      placeholder: |
+        Tipo: Registry
+        Clave: HKLM:\SOFTWARE\Policies\...
+        Valor: ... (REG_DWORD) = 1
+  - type: input
+    id: source
+    attributes:
+      label: Origen del valor
+      description: "El apartado de la guía (por ejemplo, `CCN-STIC-599AB25 7.2.2`) o, si la guía no lo trae, la documentación de Microsoft que lo describe."
+  - type: dropdown
+    id: profiles
+    attributes:
+      label: Perfiles afectados
+      multiple: true
+      options:
+        - ENS_599AB25
+        - Perfiles heredados (CCN-STIC-599AB23)
+        - Ninguno en concreto
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impacto y riesgos
+      description: "Qué puede dejar de funcionar al aplicarlo (acceso remoto, aplicaciones, dispositivos, actualizaciones...), si necesita un reinicio y si se puede restaurar."
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Comprobaciones
+      options:
+        - label: He buscado si ya hay una incidencia abierta sobre lo mismo.
+          required: true
+        - label: No he copiado texto de las guías CCN-STIC ni de sus paquetes.
+          required: true

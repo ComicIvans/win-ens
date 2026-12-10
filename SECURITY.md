@@ -4,7 +4,12 @@ WIN-ENS modifica la configuración de seguridad de Windows con privilegios de ad
 
 ## Versiones con soporte
 
-Solo se corrigen los fallos de la última versión de la rama `master`. Antes de informar de un fallo, comprueba que sigue ocurriendo con la versión más reciente.
+| Versión | Soporte |
+|---|---|
+| 3.x | Sí: se corrigen los fallos en la última versión publicada y en la rama `master`. |
+| 2.x y anteriores | No: actualiza a la 3.x. |
+
+Antes de informar de un fallo, comprueba que sigue ocurriendo con la versión más reciente.
 
 ## Cómo informar de una vulnerabilidad
 

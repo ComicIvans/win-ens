@@ -5,6 +5,7 @@
     "Category": "MEDIA",
     "Information": "Uso Oficial"
   },
+  "Legacy": true,
   "Groups": [
     {
       "Name": "OP_ACC_4",

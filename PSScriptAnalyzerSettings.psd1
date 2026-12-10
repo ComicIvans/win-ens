@@ -8,10 +8,7 @@
 @{
   Severity     = @('Error', 'Warning', 'Information')
   ExcludeRules = @(
-    # The engine shares its state (configuration, execution information, metadata of groups and policies) through
-    # global variables. Replacing them is part of turning the tool into a real module, which is pending
-    'PSAvoidGlobalVars'
-    # Policy files assign $PolicyMeta, which the engine reads after loading them with dot sourcing
+    # Custom policy files (.ps1) assign $PolicyMeta, which the engine reads after loading them with dot sourcing
     'PSUseDeclaredVarsMoreThanAssignments'
     # Interactive console tool: Write-Host shows coloured messages, menus and tables, and does not pollute the output
     # of the functions that return values
@@ -19,8 +16,8 @@
     # The engine and the policies use names such as Invoke-CustomPolicy or Get-Settings that callers and custom
     # policies rely on; renaming them would break existing custom policies
     'PSUseSingularNouns'
-    # The tool has its own simulation (-WhatIf on Main.ps1) and confirmation, handled by the engine and not by each
-    # function. Supporting ShouldProcess in every function is part of turning the tool into a real module
+    # The tool has its own simulation (-WhatIf on Main.ps1, -Simulate on Invoke-WinEns) and confirmation, handled by
+    # the engine and not by each function
     'PSUseShouldProcessForStateChangingFunctions'
   )
 }

@@ -22,28 +22,12 @@ $PolicyMeta = [PSCustomObject]@{
 # True for Guest (-501), DefaultAccount (-503) and WDAGUtilityAccount (-504): Windows manages them and they are never changed
 function Test-PwdExpireExcludedSid {
   param([Parameter()][AllowNull()][string]$Sid)
-  return ("$Sid" -match '-(501|503|504)\z')
+  return (Test-WinEnsManagedAccountSid $Sid)
 }
 
-# Returns the local user accounts (read through ADSI, which works the same in Windows PowerShell and PowerShell 7)
+# Returns the local user accounts (module helper in LocalAccounts.ps1, read through ADSI)
 function Get-PwdExpireLocalAccount {
-  $computer = [ADSI]"WinNT://$env:COMPUTERNAME,computer"
-  $children = $computer.psbase.Children
-  [void]$children.SchemaFilter.Add('User')
-  foreach ($entry in $children) {
-    $flags = [int]$entry.UserFlags.Value
-    $maxAge = [long]$entry.MaxPasswordAge.Value
-    [PSCustomObject]@{
-      Sid                = (New-Object System.Security.Principal.SecurityIdentifier ([byte[]]$entry.objectSid.Value), 0).Value
-      Name               = [string]$entry.Name.Value
-      Enabled            = -not ($flags -band 0x2)
-      NeverExpires       = [bool]($flags -band 0x10000)
-      # "User cannot change password": once the password expires, the user cannot sign in until an administrator resets it
-      CannotChangePassword = [bool]($flags -band 0x40)
-      PasswordAgeDays    = [long][math]::Floor([long]$entry.PasswordAge.Value / 86400)
-      MaxPasswordAgeDays = if ($maxAge -le 0 -or $maxAge -ge 0xFFFFFFFFL) { $null } else { [long][math]::Floor($maxAge / 86400) }
-    }
-  }
+  Get-WinEnsLocalAccount
 }
 
 # Sets or clears the "password never expires" flag of a local account (the name comes from Get-PwdExpireLocalAccount)
@@ -65,67 +49,48 @@ function Set-PwdExpireNeverExpires {
 
 # Returns the name of the account used by the automatic logon of Windows (its password is stored as a secret), or $null
 function Get-PwdExpireAutoLogonUser {
-  $winlogon = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction Stop
-  if ("$($winlogon.AutoAdminLogon)" -ne '1' -or -not "$($winlogon.DefaultUserName)") { return $null }
-  if ("$($winlogon.DefaultDomainName)") { return "$($winlogon.DefaultDomainName)\$($winlogon.DefaultUserName)" }
-  return "$($winlogon.DefaultUserName)"
+  Get-WinEnsAutoLogonUser
 }
 
 # Returns the SIDs of the accounts used by services, by scheduled tasks with a stored password or by the automatic logon.
 # If their password expires, the service, task or logon stops working, so they are never changed automatically
 function Get-PwdExpireAccountsInUse {
-  # $Accounts is used by the $resolve script block
-  [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Accounts')]
   param(
     [Parameter(Mandatory = $true)]
     [AllowEmptyCollection()]
     [object[]]$Accounts
   )
-
-  $resolve = {
-    param([string]$Identity)
-    $id = "$Identity".Trim()
-    if (-not $id) { return $null }
-    $bySid = @($Accounts | Where-Object { $_.Sid -eq $id })
-    if ($bySid.Count -gt 0) { return $bySid[0].Sid }
-    $name = $null
-    if ($id -match '^(.+?)\\(.+)$') {
-      if ($Matches[1] -eq '.' -or $Matches[1] -ieq $env:COMPUTERNAME) { $name = $Matches[2] }
-    }
-    elseif ($id -notmatch '@') { $name = $id }
-    if ($name) {
-      $byName = @($Accounts | Where-Object { $_.Name -ieq $name })
-      if ($byName.Count -gt 0) { return $byName[0].Sid }
-    }
-    return $null
-  }
-
-  $inUse = @{}
-  foreach ($service in @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop)) {
-    $sid = & $resolve $service.StartName
-    if ($sid) { $inUse[$sid] = "se usa en el servicio '$($service.Name)'" }
-  }
-  foreach ($task in @(Get-ScheduledTask -ErrorAction Stop)) {
-    # Tasks that store the password of the account ('Password' or 'InteractiveOrPassword') stop running when it expires
-    if ("$($task.Principal.LogonType)" -notin @('Password', 'InteractiveOrPassword')) { continue }
-    $sid = & $resolve $task.Principal.UserId
-    if ($sid) { $inUse[$sid] = "se usa en la tarea programada '$($task.TaskPath)$($task.TaskName)'" }
-  }
-  $autoLogon = Get-PwdExpireAutoLogonUser
-  if ($autoLogon) {
-    $sid = & $resolve $autoLogon
-    if ($sid) { $inUse[$sid] = "se usa para el inicio de sesión automático de Windows" }
-  }
-  return $inUse
+  return (Get-WinEnsAccountsInUse -Accounts $Accounts -AutoLogonUser (Get-PwdExpireAutoLogonUser))
 }
 
-# Checks how the accounts are used. Returns { InUse = SID -> reason; Error = message if the check failed }
+# Returns SID -> reason for the accounts listed in the configuration key PasswordNeverExpiresExclusions (local account
+# names or SIDs): uses of an account that the tool cannot detect (for example, an application that stores its
+# password). Those accounts are never changed and are reported as a manual action
+function Get-PwdExpireConfigExclusion {
+  param(
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyCollection()]
+    [object[]]$Accounts
+  )
+  $excluded = @{}
+  $list = Get-PropertyValue $script:Config 'PasswordNeverExpiresExclusions'
+  foreach ($identity in @($list | Where-Object { $null -ne $_ })) {
+    $sid = Resolve-WinEnsLocalAccountSid -Identity "$identity" -Accounts $Accounts
+    if ($sid) { $excluded[$sid] = "excluida en la configuración (PasswordNeverExpiresExclusions)" }
+  }
+  return $excluded
+}
+
+# Checks how the accounts are used. Returns { InUse = SID -> reason; Excluded = SID -> reason, for the accounts excluded
+# in the configuration (also in InUse); Error = message if the check failed }
 function Get-PwdExpireUsage {
   param(
     [Parameter(Mandatory = $true)]
     [AllowEmptyCollection()]
     [object[]]$Accounts
   )
+  # Accounts excluded in the configuration are blocked even if the other checks fail
+  $excluded = Get-PwdExpireConfigExclusion -Accounts $Accounts
   try {
     $inUse = Get-PwdExpireAccountsInUse -Accounts $Accounts
     # Accounts linked to a Microsoft or Entra ID account sign in with the password of that account:
@@ -135,10 +100,12 @@ function Get-PwdExpireUsage {
         $inUse["$($user.SID)"] = "cuenta vinculada a una cuenta Microsoft o Entra ID"
       }
     }
-    return [PSCustomObject]@{ InUse = $inUse; Error = $null }
+    foreach ($sid in @($excluded.Keys)) { $inUse[$sid] = $excluded[$sid] }
+    return [PSCustomObject]@{ InUse = $inUse; Excluded = $excluded; Error = $null }
   }
   catch {
-    return [PSCustomObject]@{ InUse = @{}; Error = "$_" }
+    if (Test-WinEnsExit $_) { throw }
+    return [PSCustomObject]@{ InUse = $excluded.Clone(); Excluded = $excluded; Error = "$_" }
   }
 }
 
@@ -150,9 +117,12 @@ function Get-PwdExpireBlockReason {
     [Parameter(Mandatory = $true)]
     [object]$Usage
   )
+  # The exclusion of the configuration is the most precise reason, so it is reported first
+  $excluded = Get-PropertyValue $Usage 'Excluded'
+  if ($excluded -is [System.Collections.IDictionary] -and $excluded.Contains($Account.Sid)) { return $excluded[$Account.Sid] }
   if ($Usage.Error) { return "no se ha podido comprobar si se usa en servicios, tareas programadas o una cuenta Microsoft ($($Usage.Error))" }
   if ($Usage.InUse.ContainsKey($Account.Sid)) { return $Usage.InUse[$Account.Sid] }
-  if ($Account.CannotChangePassword) {
+  if (Get-PropertyValue $Account 'CannotChangePassword') {
     return "tiene activada la opción 'El usuario no puede cambiar la contraseña': si caduca, no podrá iniciar sesión; quita esa opción primero"
   }
   if (Test-PwdExpireImmediately $Account) {
@@ -175,12 +145,16 @@ function ConvertFrom-PwdExpireBackup {
   if ($null -eq $Value) { return , $entries.ToArray() }
 
   if ($Value -is [System.Collections.IDictionary] -or $Value -is [PSCustomObject]) {
-    if ("$($Value.Format)" -ne '2') { throw "Formato de copia de respaldo no reconocido." }
-    foreach ($account in @($Value.Accounts | Where-Object { $null -ne $_ })) {
-      if ("$($account.Sid)" -notmatch '\AS-1-5-21-\d+-\d+-\d+-\d+\z' -or $account.NeverExpires -isnot [bool]) {
+    # The backup file could have been modified: missing members are read as $null and reported as not valid
+    if ("$(Get-PropertyValue $Value 'Format')" -ne '2') { throw "Formato de copia de respaldo no reconocido." }
+    $accounts = Get-PropertyValue $Value 'Accounts'
+    foreach ($account in @($accounts | Where-Object { $null -ne $_ })) {
+      $sid = Get-PropertyValue $account 'Sid'
+      $neverExpires = Get-PropertyValue $account 'NeverExpires'
+      if ("$sid" -notmatch '\AS-1-5-21-\d+-\d+-\d+-\d+\z' -or $neverExpires -isnot [bool]) {
         throw "La copia de respaldo contiene una entrada no válida."
       }
-      $entries.Add([PSCustomObject]@{ Sid = "$($account.Sid)"; Name = "$($account.Name)"; NeverExpires = $account.NeverExpires })
+      $entries.Add([PSCustomObject]@{ Sid = "$sid"; Name = "$(Get-PropertyValue $account 'Name')"; NeverExpires = $neverExpires })
     }
     return , $entries.ToArray()
   }
@@ -207,7 +181,7 @@ function Initialize-Policy {
   $PolicyMeta.RestoreMissing = @()
   $PolicyMeta.RestoreBlocked = @{}
 
-  $usage = if ($offending.Count -gt 0) { Get-PwdExpireUsage -Accounts $all } else { [PSCustomObject]@{ InUse = @{}; Error = $null } }
+  $usage = if ($offending.Count -gt 0) { Get-PwdExpireUsage -Accounts $all } else { [PSCustomObject]@{ InUse = @{}; Excluded = @{}; Error = $null } }
 
   $PolicyMeta.Accounts = @(
     foreach ($account in $regular) {
@@ -236,17 +210,18 @@ function Initialize-Policy {
 }
 
 function Test-Policy {
-  Show-TableRow -PolicyName "$($PolicyMeta.Description)" -ExpectedValue $null -CurrentValue $PolicyMeta.CurrentValue -ValidValue:$PolicyMeta.IsValid
+  Show-TableRow -PolicyName "$($PolicyMeta.Description)" -ExpectedValue $null -CurrentValue $PolicyMeta.CurrentValue -ValidValue:$PolicyMeta.IsValid -PolicyMeta $PolicyMeta
 }
 
 function Backup-Policy {
   # Only the accounts this run may change are saved (data minimisation). When the profile is applied: the enabled
   # accounts whose password never expires, including those that need a manual action now, because Set reads the
   # maximum password age again and may change them. In the copy taken before a restore: the accounts listed in the
-  # backup being restored ($GroupMeta is the parameter of Invoke-Group). They are saved by SID, so renamed accounts
-  # are restored too
-  $selected = if ($Global:Info.Action -eq 'Restore') {
-    $entries = ConvertFrom-PwdExpireBackup $GroupMeta.Backup[$PolicyInfo.Name]
+  # backup being restored ($SourceBackup, a parameter of Invoke-CustomPolicy: during a restore $Backup is the copy
+  # being written). They are saved by SID, so renamed accounts are restored too
+  $selected = if ($script:Info.Action -eq 'Restore') {
+    if ($SourceBackup -isnot [System.Collections.IDictionary]) { throw "No se ha recibido la copia de respaldo que se va a restaurar." }
+    $entries = ConvertFrom-PwdExpireBackup $SourceBackup[$PolicyInfo.Name]
     @(Get-PwdExpireLocalAccount | Where-Object { -not (Test-PwdExpireExcludedSid $_.Sid) } | Where-Object {
         $account = $_
         @($entries | Where-Object { if ($_.Sid) { $_.Sid -eq $account.Sid } else { $_.Name -ieq $account.Name } }).Count -gt 0
@@ -259,7 +234,7 @@ function Backup-Policy {
     Format   = 2
     Accounts = @($selected | ForEach-Object { [PSCustomObject]@{ Sid = $_.Sid; Name = $_.Name; NeverExpires = [bool]$_.NeverExpires } })
   }
-  Save-Backup
+  Save-Backup -GroupName $GroupName -PolicyName $PolicyInfo.Name
 }
 
 function Set-Policy {
@@ -332,7 +307,7 @@ function Restore-Policy {
 }
 
 function Assert-Policy {
-  switch ($Global:Info.Action) {
+  switch ($script:Info.Action) {
     "Set" {
       Initialize-Policy
       return [bool]$PolicyMeta.IsValid
