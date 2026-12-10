@@ -120,25 +120,27 @@ Describe 'Service policies' {
   Describe 'Service helpers that read or change the computer' {
     It 'turns the delayed start on with sc.exe' {
       $script:SvcTestScArguments = $null
-      Mock sc.exe {
-        $script:SvcTestScArguments = @($args)
+      # Invoke-ServiceControl is mocked, not sc.exe: in Windows PowerShell, Pester would also replace the read-only alias
+      # 'sc', which fails when errors stop the execution (as in GitHub Actions)
+      Mock Invoke-ServiceControl {
+        $script:SvcTestScArguments = @($Arguments)
         # $LASTEXITCODE is global; Set-Variable avoids a $global: reference (PSAvoidGlobalVars)
         Set-Variable -Name LASTEXITCODE -Scope Global -Value 0
       }
       Set-ServiceDelayedAutoStart -ServiceName 'WinEnsTest' -Delayed $true
-      Should -Invoke sc.exe -Times 1 -Exactly
+      Should -Invoke Invoke-ServiceControl -Times 1 -Exactly
       $script:SvcTestScArguments | Should -Be @('config', 'WinEnsTest', 'start=', 'delayed-auto')
     }
 
     It 'throws when sc.exe fails' {
-      Mock sc.exe { Set-Variable -Name LASTEXITCODE -Scope Global -Value 1060; 'El servicio especificado no existe.' }
+      Mock Invoke-ServiceControl { Set-Variable -Name LASTEXITCODE -Scope Global -Value 1060; 'El servicio especificado no existe.' }
       { Set-ServiceDelayedAutoStart -ServiceName 'WinEnsTest' -Delayed $false } | Should -Throw '*1060*'
     }
 
     It 'never calls sc.exe with an invalid service name' {
-      Mock sc.exe { Set-Variable -Name LASTEXITCODE -Scope Global -Value 0 }
+      Mock Invoke-ServiceControl { Set-Variable -Name LASTEXITCODE -Scope Global -Value 0 }
       { Set-ServiceDelayedAutoStart -ServiceName 'a b' -Delayed $true } | Should -Throw
-      Should -Invoke sc.exe -Times 0 -Exactly
+      Should -Invoke Invoke-ServiceControl -Times 0 -Exactly
     }
 
     It 'reads the delayed start from the registry' {

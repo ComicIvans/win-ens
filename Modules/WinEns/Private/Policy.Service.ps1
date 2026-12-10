@@ -87,6 +87,17 @@ function Get-ServiceDelayedAutoStart {
   }
 }
 
+# Runs sc.exe with the given arguments and returns its output; $LASTEXITCODE keeps its exit code. The tests mock this
+# function, not sc.exe: in Windows PowerShell, mocking sc.exe also tries to replace the read-only alias 'sc'
+# (Set-Content), which fails when errors stop the execution
+function Invoke-ServiceControl {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments
+  )
+  return (& sc.exe @Arguments 2>&1)
+}
+
 # Turns the delayed start of an automatic service on or off with sc.exe (Set-Service cannot do it in Windows
 # PowerShell 5.1). Throws on failure
 function Set-ServiceDelayedAutoStart {
@@ -101,7 +112,7 @@ function Set-ServiceDelayedAutoStart {
     throw "Nombre de servicio no válido: '$ServiceName'."
   }
   $mode = if ($Delayed) { 'delayed-auto' } else { 'auto' }
-  $output = & sc.exe config $ServiceName start= $mode 2>&1
+  $output = Invoke-ServiceControl -Arguments @('config', $ServiceName, 'start=', $mode)
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) {
     throw "sc.exe config ha terminado con el código $exitCode. $($output -join ' ')"

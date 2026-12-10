@@ -2,7 +2,7 @@
 
 Todos los cambios relevantes de WIN-ENS se anotan en este archivo. El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa [versionado semántico](https://semver.org/lang/es/): la versión está en `Modules/WinEns/Private/Version.ps1` y se registra en los informes de evidencias y en las copias de seguridad.
 
-## [3.0.0] - 2026-12-09
+## [3.0.0] - 2026-12-10
 
 Perfil para la guía CCN-STIC-599AB25, tipos de política nuevos y una revisión a fondo del motor, las copias de seguridad, los informes y la configuración. La herramienta pasa a ser un módulo de PowerShell y cambian varios formatos y comportamientos (ver "Cambios incompatibles"), por eso sube la versión principal.
 
